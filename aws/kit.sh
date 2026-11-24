@@ -204,7 +204,7 @@ cell() {
   local -a targets=() pids=()
   file=$OUT/r${r}_n${n}_${rule}.jsonl
   case $rule in customer) keys=10000 prefix=cust:pay: ;; *) keys=1000000 prefix=cust: ;; esac
-  # FLUSHALL on every master, refused on one that saves its data (CLAUDE.md: throwaway Redis only).
+  # FLUSHALL on every master, refused on one that saves its data (see .agents/PROJECT_GUIDE.md).
   on "$LEAD" "for m in ${REDIS_IPS[*]}; do
       [ -z \"\$(redis-cli -h \$m config get save | sed -n 2p)\" ] || { echo \"\$m saves its data: not flushed\" >&2; exit 3; }
       redis-cli -h \$m flushall >/dev/null; done

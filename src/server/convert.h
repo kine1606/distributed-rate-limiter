@@ -1,5 +1,5 @@
 #pragma once
-// The only place that knows both the proto types and the domain types (AGENTS.md, layer decoupling).
+// The only place that knows both the proto and domain types (see .agents/PROJECT_GUIDE.md).
 
 #include <cstddef>
 

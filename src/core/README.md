@@ -20,7 +20,7 @@ You build three engines, each on top of the previous one:
 ## First: extend the domain types
 
 `include/ratelimiter/types.h` must carry what the proto v1 carries, without including any gRPC
-header (AGENTS.md, layer decoupling).
+header, as specified in the [engineering rules](../../.agents/PROJECT_GUIDE.md#engineering-rules).
 
 ```cpp
 enum class Reason : std::uint8_t {

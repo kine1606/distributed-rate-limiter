@@ -119,7 +119,9 @@ results/*
 # Local AI Agent Runtime Directories
 # ==============================================================================
 .claude/
-.agents/
+**/.agents/*
+!/.agents/PROJECT_GUIDE.md
+!/.agents/skills/
 graphify-out/
 .archify/
 

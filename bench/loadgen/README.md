@@ -30,7 +30,7 @@ struct Options {
 };
 // HINT: record latency per call into an HdrHistogram-style log-bucket array per thread,
 //       merge at the end, print p50/p99/p999 and calls per second as JSON.
-// HINT: set a deadline on every call (AGENTS.md rule), and count DEADLINE_EXCEEDED separately.
+// HINT: set a deadline on every call (see .agents/PROJECT_GUIDE.md) and count DEADLINE_EXCEEDED separately.
 ```
 
 The sim_client and load_client programs from our earlier gRPC walkthrough are a starting point;

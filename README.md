@@ -140,4 +140,4 @@ every master of the dev cluster, then seeds plans: never point it at a cluster h
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the nine-week plan (Oct 12 to Dec 15, 2026).
 
-Engineering rules for contributors and agents are in `AGENTS.md`.
+See the [shared project guide](.agents/PROJECT_GUIDE.md) for engineering rules and verification commands.

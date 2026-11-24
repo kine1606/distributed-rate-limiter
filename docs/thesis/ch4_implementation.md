@@ -8,7 +8,7 @@ every script that produced a number, and the raw results are in the repository.
 
 ## 4.1 Project structure and build
 
-The code is split into layers that depend only on the interfaces below them (`AGENTS.md`, rule 1).
+The code is split into layers that depend only on the interfaces below them (`.agents/PROJECT_GUIDE.md`, engineering rule 1).
 The engines see Redis through one abstract class, `RedisBackend`, with three operations: run a
 rule's script, give tokens back, and read a plan hash. A test can therefore put a fake Redis, a
 transcription of the scripts on a fake clock, or the real cluster behind the same engine.
@@ -191,7 +191,7 @@ step 4), so an instance never holds more than one chunk, which the bound N × C 
 refill lands, the parked checks are answered in arrival order outside the lock, because their
 callbacks finish gRPC calls.
 
-**The hot path stays free of locks, allocation and logging** (`CLAUDE.md`). Measured on the whole
+**The hot path stays free of locks, allocation and logging** (`.agents/PROJECT_GUIDE.md`). Measured on the whole
 engine, a hit over 10,000 keys runs at 23.9 million checks a second on one thread and 151.9 million on
 16, with no allocation in the timed loop.
 

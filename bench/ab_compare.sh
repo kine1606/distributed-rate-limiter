@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Two server binaries in alternating runs on the same workloads (CLAUDE.md: every speed-up measured
-# before and after): leased api_default over Zipf 1M keys, the customer rule over Zipf 10k Pay
+# Two server binaries in alternating runs on the same workloads (see .agents/PROJECT_GUIDE.md):
+# leased api_default over Zipf 1M keys, the customer rule over Zipf 10k Pay
 # customers; one instance, closed loop 12 x 16, pinned as bench/run_matrix.sh. FLUSHALL on the
 # THROWAWAY dev cluster before every run.
 #   bench/ab_compare.sh <label> <binary A> <binary B>     env: RUNS=5  REDIS_PORT=7001  SERVER_CPUS  CLIENT_CPUS

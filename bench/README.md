@@ -18,7 +18,7 @@ These rules make your numbers trustworthy, which matters more than making them b
 - **Warm up, then measure.** Discard the first 10 seconds; measure for at least 30.
 - **Repeat 5 times and report the median,** plus min and max so the reader sees the noise.
 - **Plug in the laptop and use the high-performance power mode;** close the browser and IDE.
-- **Never present an extrapolation as a measurement** (CLAUDE.md rule).
+- **Label extrapolated results** as described in the [shared project guide](../.agents/PROJECT_GUIDE.md#build-and-verify).
 
 ## Week 2: baseline
 

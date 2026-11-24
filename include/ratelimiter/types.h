@@ -1,6 +1,6 @@
 #pragma once
 // Transport-independent domain types. Nothing in include/ may depend on gRPC or protobuf
-// (see AGENTS.md, "Strict Layer Decoupling").
+// (see .agents/PROJECT_GUIDE.md, "Engineering rules").
 
 #include <cstdint>
 #include <functional>
