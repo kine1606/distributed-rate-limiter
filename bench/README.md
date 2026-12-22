@@ -20,6 +20,25 @@ These rules make your numbers trustworthy, which matters more than making them b
 - **Plug in the laptop and use the high-performance power mode;** close the browser and IDE.
 - **Label extrapolated results** as described in the [shared project guide](../.agents/PROJECT_GUIDE.md#build-and-verify).
 
+## Open-loop baseline
+
+Use the release build and a disposable Redis Cluster on loopback. The runner flushes its masters
+before each run. Verify the load-generator and Redis clocks before collecting results, especially
+on WSL2 (see the [clock incident](../docs/thesis/evidence/remeasure_2026-11-01.md)).
+
+Run `bench/open_loop.sh --baseline` for five repetitions each of `api_default` at 20,000 checks/s and
+the full Pay `customer` check at 5,000 checks/s. Each run warms up for 10 seconds and measures for 30.
+Use `--smoke` for a single short run per workload to verify the setup. Set `REDIS_PORT` or
+`LIMITER_PORT` to use an alternative local test port. Set `BUILD_DIR` to use a separate release build.
+Running without options uses the historical seven-workload suite.
+
+The runner prints the output path under `results/`. Baseline and smoke results use separate folders.
+Pass the printed `summary.txt` path to `tools/open_loop_table.py` to get the latency and resource
+tables. CPU counts are in logical cores over the resource sampling window. Redis usage covers all
+masters. RSS peaks are the largest sampled values. Throughput and CPU are medians across repetitions.
+Errors, timeouts, skipped sends, and unverified decisions are totals. The error rate uses received
+gRPC replies as its denominator. A gRPC `OK` reply with a policy denial is a completed check.
+
 ## Week 2: baseline
 
 ```bash

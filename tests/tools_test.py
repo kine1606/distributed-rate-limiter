@@ -60,6 +60,16 @@ class Week5OpenLoopTable(unittest.TestCase):
         text = open_loop_table.table([self.run_line("r_100", 1.5)])
         self.assertIn("| 3.00 ms (3.00 to 3.00) |", text)
 
+    def test_baseline_report_counts_failures_and_formats_sampled_resources(self):
+        row = json.loads(self.run_line("customer_5000", 0.5, errors=2, unanswered=1))
+        row["result"].update(ok=98, seconds=2, skipped=3, error_codes={"4": 1}, outcomes={"unverified": 5})
+        row["result"]["resources"] = {
+            "limiter_cpu_cores": 2.5, "redis_cpu_cores": 1.2,
+            "limiter_peak_rss_bytes": 24 * 2**20, "redis_peak_rss_bytes": 48 * 2**20,
+        }
+        text = open_loop_table.table([json.dumps(row)])
+        self.assertIn("| `customer_5000` | 49 | 2 (2.00%) | 1 | 3 | 5 | 2.50 | 1.20 | 24.0 MiB | 48.0 MiB |", text)
+
 
 # ---- Week 6: the bound model (an independent simulation of the lease protocol) ----
 

@@ -23,6 +23,28 @@ def table(lines):
         out.append(f"| `{rule}` | {int(rate):,}/s | {st.median(r['p50_ms'] for r in rs):.2f} ms | "
                    f"{st.median(p99):.2f} ms ({min(p99):.2f} to {max(p99):.2f}) | "
                    f"{st.median(r['p999_ms'] for r in rs):.2f} ms | {bad} |")
+    measured = [(cell, rs) for cell, rs in cells.items() if all("resources" in r for r in rs)]
+    if measured:
+        out.extend([
+            "",
+            "| Workload | Completed checks/s | gRPC errors | Timeouts | Skipped | Unverified | Limiter CPU cores | Redis CPU cores | Limiter peak RSS | Redis peak RSS |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for cell, rs in measured:
+            throughput = st.median(r["ok"] / r["seconds"] for r in rs)
+            errors = sum(r["errors"] for r in rs)
+            replies = sum(r["ok"] + r["errors"] for r in rs)
+            error_rate = f"{errors / replies:.2%}" if replies else "n/a"
+            timeouts = sum(r["error_codes"].get("4", 0) for r in rs)
+            skipped = sum(r["skipped"] for r in rs)
+            unverified = sum(r["outcomes"].get("unverified", 0) for r in rs)
+            resources = [r["resources"] for r in rs]
+            limiter_cpu = st.median(r["limiter_cpu_cores"] for r in resources)
+            redis_cpu = st.median(r["redis_cpu_cores"] for r in resources)
+            limiter_mib = max(r["limiter_peak_rss_bytes"] for r in resources) / 2**20
+            redis_mib = max(r["redis_peak_rss_bytes"] for r in resources) / 2**20
+            out.append(f"| `{cell}` | {throughput:,.0f} | {errors} ({error_rate}) | {timeouts} | {skipped} | {unverified} | "
+                       f"{limiter_cpu:.2f} | {redis_cpu:.2f} | {limiter_mib:.1f} MiB | {redis_mib:.1f} MiB |")
     return "\n".join(out) + "\n"
 
 

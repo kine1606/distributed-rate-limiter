@@ -27,11 +27,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -197,6 +199,18 @@ std::vector<std::uint64_t> Snapshot(const std::array<std::atomic<std::uint64_t>,
 
 double Us(Clock::duration d) { return std::chrono::duration<double, std::micro>(d).count(); }
 
+void LogRpcError(int channel, const OpenCall& call, const grpc::Status& status) {
+  const auto unix_us = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  std::ostringstream detail;
+  detail << "rpc_error unix_us=" << unix_us << " channel=" << channel
+         << " code=" << static_cast<int>(status.error_code()) << " key=" << std::quoted(call.req.key())
+         << " peer=" << std::quoted(call.ctx.peer()) << " message=" << std::quoted(status.error_message())
+         << " debug=" << std::quoted(call.ctx.debug_error_string()) << '\n';
+  const auto line = detail.str();
+  std::fwrite(line.data(), 1, line.size(), stderr);
+}
+
 // "outcomes":{...},"timeline":[[...], ...]: answers by kOutcome, in total and per second.
 std::string Outcomes(const OpenStats& st) {
   std::string out = "\"outcomes\":{";
@@ -231,6 +245,8 @@ int OpenLoop(std::vector<std::unique_ptr<ratelimiter::v1::RateLimiter::Stub>>& s
              const std::string& prefix) {
   auto shared = std::make_shared<OpenStats>(seconds);  // callbacks may outlive this function's wait
   OpenStats& st = *shared;
+  const char* trace_env = std::getenv("RL_LOADGEN_TRACE_ERRORS");
+  const bool trace_errors = trace_env && std::string_view(trace_env) == "1";
   const auto n = static_cast<int>(stubs.size());
   const auto interval = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(n / rate));
   const auto start = Clock::now() + std::chrono::milliseconds(100);
@@ -258,7 +274,8 @@ int OpenLoop(std::vector<std::unique_ptr<ratelimiter::v1::RateLimiter::Stub>>& s
         c->req.set_rule(rule);
         ++st.outstanding;
         if (measured) ++st.sent;
-        stubs[static_cast<std::size_t>(i)]->async()->Check(&c->ctx, &c->req, &c->resp, [c, shared](grpc::Status s) {
+        stubs[static_cast<std::size_t>(i)]->async()->Check(&c->ctx, &c->req, &c->resp,
+                                                         [c, shared, i, trace_errors](grpc::Status s) {
           OpenStats& st = *shared;
           if (c->measured) {
             ++st.latency[Bucket(Us(Clock::now() - c->scheduled))];
@@ -272,6 +289,7 @@ int OpenLoop(std::vector<std::unique_ptr<ratelimiter::v1::RateLimiter::Stub>>& s
             } else {
               ++st.errors;
               ++st.error_codes[std::min<std::size_t>(static_cast<std::size_t>(s.error_code()), 16)];
+              if (trace_errors) LogRpcError(i, *c, s);
             }
           }
           --st.outstanding;

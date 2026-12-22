@@ -36,6 +36,10 @@ struct Options {
 The sim_client and load_client programs from our earlier gRPC walkthrough are a starting point;
 ask for them if you want them added here.
 
+Set `RL_LOADGEN_TRACE_ERRORS=1` for open-loop `Check` diagnostics. Each failed measured RPC
+writes its UTC timestamp in Unix microseconds, channel, status code, peer, message and gRPC
+debug string to stderr. The summary JSON remains on stdout.
+
 ## Key distributions
 
 Real traffic is not uniform. A few customers send most requests. Test three shapes: uniform over

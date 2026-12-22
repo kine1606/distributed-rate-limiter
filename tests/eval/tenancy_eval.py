@@ -7,6 +7,7 @@ exactness, the sixth measurement, is tests/eval/billing_gate.py.
              never reach the other's (pass or fail, one line each)
   noisy      a merchant flooding at 20,000 calls a second, by kind of flood, against another
              merchant's 1,000 customers at 5,000 a second (as tests/eval/noisy_neighbour.sh)
+  capped-trace  repeat the capped burst flood with limiter logs, RPC errors and Redis snapshots
   latency    from the management API's answer to both of two limiters enforcing it: suspend, resume,
              quota down and up, boost on and off, capacity on and off; under background load
   capacity   a merchant's capacity (1,000 calls a second, 30% reserved for plans with a fee) under a
@@ -21,9 +22,13 @@ exactness, the sixth measurement, is tests/eval/billing_gate.py.
                                                                           SERVER_CPUS=0-5 CLIENT_CPUS=6-11
         RL_SERVER=<binary> runs another build (for a before and after); ONLY=a,b runs only those noisy
         scenarios or cost variants.
+        capped-trace defaults to RUNS=15 and writes each run's trace under results/<date>_capped_flood_trace_*.
+        REDIS_COMPOSE_PROJECT includes timestamped Redis logs from a disposable Compose cluster.
+        RL_LOADGEN, REDIS_PORT and LIMITER_PORT override the load generator and loopback ports.
 Needs build/release (rate_limiter_server, loadgen) and the dev cluster. Output: results/<date>_tenancy/,
 one <section>.json each, and a summary on stdout.
 """
+from contextlib import nullcontext
 import json
 import os
 import pathlib
@@ -48,9 +53,10 @@ from rlcontrol import store  # noqa: E402
 from rlcontrol.api import create_app  # noqa: E402
 
 SERVER = pathlib.Path(os.environ.get("RL_SERVER", ROOT / "build/release/rate_limiter_server"))
-LOADGEN = ROOT / "build/release/bench/loadgen"
+LOADGEN = pathlib.Path(os.environ.get("RL_LOADGEN", ROOT / "build/release/bench/loadgen"))
 ONLY = set(filter(None, os.environ.get("ONLY", "").split(",")))
-PORT, LPORT = 7001, 30081  # the dev cluster; the limiter below Linux's ephemeral range
+PORT = int(os.environ.get("REDIS_PORT", "7001"))
+LPORT = int(os.environ.get("LIMITER_PORT", "30081"))
 SCPUS, CCPUS = os.environ.get("SERVER_CPUS", "0-5"), os.environ.get("CLIENT_CPUS", "6-11")
 ADMIN = "tenancy-eval-operator-token"
 OUT = ROOT / "results" / f"{time.strftime('%Y-%m-%d')}_tenancy"
@@ -86,7 +92,8 @@ def info_sum(section, field):
 def redis_calls():
     total = 0
     for p in masters():
-        stats = redis.Redis(port=p).info("commandstats")
+        with redis.Redis(port=p, lib_name=None, lib_version=None) as node:
+            stats = node.info("commandstats")
         total += sum(stats.get(f"cmdstat_{c}", {}).get("calls", 0) for c in ("evalsha", "eval", "hgetall"))
     return total
 
@@ -129,15 +136,33 @@ def new_key():
 
 # ---- the limiter and the load ----
 
+def stop_child(process):
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
 class Limiter:
-    def __init__(self, port=LPORT, tenancy=True, cpus=SCPUS):
+    def __init__(self, port=LPORT, tenancy=True, cpus=SCPUS, log_path=None):
         env = {**os.environ, "RL_METRICS_ADDR": "off", "RL_TENANCY": "merchants" if tenancy else ""}
+        output = nullcontext(subprocess.DEVNULL)
+        if log_path is not None:
+            env["TZ"] = "UTC"
+            output = log_path.open("wb")
         self.started = time.perf_counter()
-        self.proc = subprocess.Popen(["taskset", "-c", cpus, str(SERVER), f"127.0.0.1:{port}", str(ROOT / "config/rules.yaml"),
-                                      f"127.0.0.1:{PORT}", str(ROOT / "lua"), "leased"],
-                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.port = port
-        wait_listening(port, "the limiter")
+        command = ["taskset", "-c", cpus, str(SERVER), f"127.0.0.1:{port}", str(ROOT / "config/rules.yaml"),
+                   f"127.0.0.1:{PORT}", str(ROOT / "lua"), "leased"]
+        with output as log:
+            self.proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            wait_listening(port, "the limiter")
+        except (SystemExit, OSError, KeyboardInterrupt):
+            self.stop()
+            raise
         self.stub = rpc.RateLimiterStub(grpc.insecure_channel(f"127.0.0.1:{port}"))
 
     def check(self, customer, key):
@@ -160,12 +185,11 @@ class Limiter:
         return int(re.search(r"VmRSS:\s+(\d+)", status).group(1)) / 1024
 
     def stop(self):
-        self.proc.terminate()
-        self.proc.wait(timeout=10)
+        stop_child(self.proc)
 
 
 def loadgen(port, seconds, channels, in_flight, keys, warmup, rate, prefix, dist="uniform", api_keys=None,
-            background=False):
+            background=False, error_log=None):
     """bench/loadgen on the customer rule: its JSON line (or the process, with background)."""
     env = dict(os.environ)
     if isinstance(api_keys, str):
@@ -174,8 +198,19 @@ def loadgen(port, seconds, channels, in_flight, keys, warmup, rate, prefix, dist
         env["RL_API_KEYS"] = ",".join(api_keys)
     cmd = ["taskset", "-c", CCPUS, str(LOADGEN), f"127.0.0.1:{port}", "customer", str(seconds), str(channels),
            str(in_flight), str(keys), str(warmup), "1", str(rate), prefix, dist]
-    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True)
-    return p if background else result(p)
+    output = nullcontext(None)
+    if error_log is not None:
+        env["RL_LOADGEN_TRACE_ERRORS"] = "1"
+        output = error_log.open("wb")
+    with output as log:
+        p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+    if background:
+        return p
+    try:
+        return result(p)
+    finally:
+        if p.poll() is None:
+            stop_child(p)
 
 
 def result(p):
@@ -193,14 +228,14 @@ def median(xs):
     return statistics.median(xs) if xs else None
 
 
-def save(name, data):
-    OUT.mkdir(parents=True, exist_ok=True)
+def save(name, data, directory=OUT):
+    directory.mkdir(parents=True, exist_ok=True)
     meta = {"commit": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
                                      text=True).stdout.strip(),
             "dirty": bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True,
                                          text=True).stdout.strip()),
             "server": str(SERVER), "server_cpus": SCPUS, "client_cpus": CCPUS, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
-    (OUT / f"{name}.json").write_text(json.dumps({"meta": meta, **data}, indent=1))
+    (directory / f"{name}.json").write_text(json.dumps({"meta": meta, **data}, indent=1))
 
 
 def say(text=""):
@@ -256,38 +291,84 @@ def isolation():
 NOISY = ("none", "bad_key", "over_check_rate", "over_capacity", "over_quota", "over_burst")
 
 
-def noisy(runs):
+def trace_event(directory, event, **fields):
+    with (directory / "events.jsonl").open("a") as log:
+        print(json.dumps({"unix_ns": time.time_ns(), "event": event, **fields}), file=log)
+
+
+def trace_redis(directory, phase):
+    for port in masters():
+        try:
+            with redis.Redis(port=port, socket_timeout=2, decode_responses=True,
+                             lib_name=None, lib_version=None) as node:
+                with node.pipeline(transaction=False) as commands:
+                    commands.info("stats").info("errorstats").cluster("INFO").time()
+                    stats, errors, cluster, redis_time = commands.execute()
+            trace_event(directory, "redis-snapshot", phase=phase, port=port, cluster=cluster,
+                        redis_time=redis_time, rejected_connections=stats["rejected_connections"],
+                        total_error_replies=stats["total_error_replies"], errorstats=errors)
+        except redis.RedisError as exc:
+            trace_event(directory, "redis-snapshot", phase=phase, port=port, error=str(exc))
+
+
+def noisy(runs, trace_root=None):
     rows = []
+    scenarios = ("over_check_rate",) if trace_root else tuple(s for s in NOISY if not ONLY or s in ONLY)
     for run in range(1, runs + 1):
-        for scenario in [s for s in NOISY if not ONLY or s in ONLY]:
+        for scenario in scenarios:
             flushall()
             good, bad = new_key(), new_key()
-            plan = {"over_quota": "free_wide", "over_burst": "narrow"}.get(scenario, "roomy")
+            plan = "narrow" if trace_root else {"over_quota": "free_wide", "over_burst": "narrow"}.get(scenario, "roomy")
             seed(list(merchant_lines("good", good, [(f"pay:{i}", "pay") for i in range(1, 1001)])) + list(merchant_lines(
                 "noisy", bad, [("n:1", plan)],
                 capacity="rate 100 burst 100" if scenario == "over_capacity" else None,
                 check_rate="rate 100 burst 100" if scenario == "over_check_rate" else None)))
-            lim = Limiter()
-            lim.ready("pay:1", good)
-            if scenario == "over_quota":
-                for _ in range(200):
-                    lim.check("n:1", bad)
+            trace_run = trace_root / f"run-{run:02d}" if trace_root else None
+            if trace_run:
+                trace_run.mkdir()
+                trace_redis(trace_run, "before")
+            lim = Limiter(log_path=trace_run / "limiter.log" if trace_run else None)
             flood = None
-            if scenario != "none":
-                flood = loadgen(LPORT, 13, 4, 4000, 1, 0, 20000, "n:", api_keys=[new_key() if scenario == "bad_key" else bad],
-                                background=True)
-                time.sleep(1)
-            c0, t0 = redis_calls(), time.perf_counter()
-            others = loadgen(LPORT, 10, 4, 2000, 1000, 1, 5000, "pay:", api_keys=[good])
-            calls_per_s = (redis_calls() - c0) / (time.perf_counter() - t0)
-            noise = result(flood) if flood else None
-            lim.stop()
+            try:
+                lim.ready("pay:1", good)
+                if scenario == "over_quota":
+                    for _ in range(200):
+                        lim.check("n:1", bad)
+                if scenario != "none":
+                    flood = loadgen(LPORT, 13, 4, 4000, 1, 0, 20000, "n:",
+                                    api_keys=[new_key() if scenario == "bad_key" else bad],
+                                    background=True, error_log=trace_run / "tenant-a-grpc.log" if trace_run else None)
+                    time.sleep(1)
+                c0, t0 = redis_calls(), time.perf_counter()
+                if trace_run:
+                    trace_event(trace_run, "tenant-b-start")
+                others = loadgen(LPORT, 10, 4, 2000, 1000, 1, 5000, "pay:", api_keys=[good],
+                                 error_log=trace_run / "tenant-b-grpc.log" if trace_run else None)
+                if trace_run:
+                    trace_event(trace_run, "tenant-b-complete")
+                command_count = redis_calls() - c0
+                calls_per_s = command_count / (time.perf_counter() - t0)
+                noise = result(flood) if flood else None
+                if trace_run:
+                    trace_redis(trace_run, "after")
+            finally:
+                try:
+                    if flood is not None and flood.poll() is None:
+                        stop_child(flood)
+                finally:
+                    lim.stop()
             row = {"scenario": scenario, "run": run, "redis_calls_per_s": round(calls_per_s),
                    "others": brief(others), "noisy": brief(noise) if noise else None}
+            if trace_run:
+                row.update(others=others, noisy=noise, redis_command_count=command_count)
+                (trace_run / "result.json").write_text(json.dumps(row, indent=1) + "\n")
             rows.append(row)
             say(f"  run {run} {scenario:15} others p50 {others['p50_ms']:.2f} p99 {others['p99_ms']:.2f} ms, "
                 f"ok {others['ok']}, allowed {others['allowed']}, errors {others['errors']}; Redis {row['redis_calls_per_s']}/s")
-    save("noisy", {"rows": rows})
+    if trace_root:
+        save("noisy", {"redis_port": PORT, "limiter_port": LPORT, "rows": rows}, directory=trace_root)
+    else:
+        save("noisy", {"rows": rows})
     say("\n  | Noisy merchant | Others' p50 ms | p99 ms | p999 ms | Others allowed / answered | Redis calls/s |")
     for s in NOISY:
         if not (rs := [r for r in rows if r["scenario"] == s]):
@@ -295,6 +376,28 @@ def noisy(runs):
         say(f"  | {s} | {median([r['others']['p50_ms'] for r in rs]):.3f} | {median([r['others']['p99_ms'] for r in rs]):.3f} | "
             f"{median([r['others']['p999_ms'] for r in rs]):.3f} | {min(r['others']['allowed'] for r in rs)} / "
             f"{min(r['others']['ok'] for r in rs)} (worst run) | {median([r['redis_calls_per_s'] for r in rs]):.0f} |")
+
+
+def capped_trace(runs):
+    if runs < 1:
+        sys.exit("RUNS must be positive for capped-trace")
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    prefix = f"{time.strftime('%Y-%m-%d')}_capped_flood_trace_"
+    trace_dir = pathlib.Path(tempfile.mkdtemp(prefix=prefix, dir=OUT.parent))
+    say(f"trace output: {trace_dir}")
+    project = os.environ.get("REDIS_COMPOSE_PROJECT")
+    try:
+        noisy(runs, trace_root=trace_dir)
+    finally:
+        if project:
+            with (trace_dir / "redis.log").open("w") as log:
+                command = ["docker", "compose", "-p", project, "-f", "docker/docker-compose.dev.yml",
+                           "logs", "--timestamps", "--no-color", "redis-1", "redis-2", "redis-3"]
+                try:
+                    subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=20)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    print(f"Redis log collection failed: {exc}", file=log)
+                    say(f"Redis log collection failed. See {trace_dir / 'redis.log'}")
 
 
 def latency(trials):
@@ -481,7 +584,7 @@ def cost(runs):
 def main():
     for f in (SERVER, LOADGEN):
         if not f.exists():
-            sys.exit(f"{f.relative_to(ROOT)} is not built: scripts/build.sh release")
+            sys.exit(f"{f} is not built: scripts/build.sh release")
     sections = sys.argv[1:] or ["isolation", "noisy", "latency", "capacity", "scale", "cost"]
     runs = int(os.environ.get("RUNS", "3"))
     ok = True
@@ -491,6 +594,8 @@ def main():
             ok = isolation() and ok
         elif s == "noisy":
             noisy(runs)
+        elif s == "capped-trace":
+            capped_trace(int(os.environ.get("RUNS", "15")))
         elif s == "latency":
             latency(int(os.environ.get("TRIALS", "30")))
         elif s == "capacity":
@@ -501,7 +606,8 @@ def main():
             cost(int(os.environ.get("RUNS", "5")))
         else:
             sys.exit(f"unknown section {s}")
-    say(f"\nraw output: {OUT}")
+    if any(section != "capped-trace" for section in sections):
+        say(f"\nraw output: {OUT}")
     sys.exit(0 if ok else 1)
 
 
