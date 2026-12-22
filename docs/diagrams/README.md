@@ -1,5 +1,14 @@
 # Diagrams
 
+## System overview
+
+[High-level architecture (PNG)](system-architecture.png) shows the path through the API gateway,
+the limiter's local and Redis-backed decisions, and the management, billing, and alert flows.
+Run `python3 docs/diagrams/src/system-architecture.py` from the repository root to regenerate it
+with Matplotlib.
+
+## Activity and sequence diagrams
+
 Activity and sequence diagrams of the service, drawn with [Archify](https://github.com/tt-a1i/archify) from
 the source at commit `4fc8dcd` (branch `feat/merchants`). Each box links to the files and lines it
 describes. Open a page in a browser; nothing needs installing.
