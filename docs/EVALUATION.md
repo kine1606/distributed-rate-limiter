@@ -117,6 +117,35 @@ that the quota binds. Each cell: request ids allowed / Redis `used` / usage even
   with no extra Redis call. Over burst within quota: 31.4 ms, because each call runs the burst script
   (Redis 3,319 to 25,233 calls/s on that master). Every answer to the others was correct.
 
+### Capped merchant flood trace
+
+The [Ubuntu evaluation](thesis/evidence/stable_linux_2026-11-24.md) records the paired
+capped and uncapped comparison and the follow-up for the intermittent gRPC errors.
+To repeat the capped case, build Release and set up the control venv. Use a clock-stable
+Linux host and a disposable Redis Cluster. The harness flushes its primaries before each run.
+
+```bash
+timedatectl status
+docker compose -p ratelimiter-dev -f docker/docker-compose.dev.yml up -d redis-cluster-init
+redis-cli -p 7001 cluster info
+REDIS_COMPOSE_PROJECT=ratelimiter-dev SERVER_CPUS=0-1 CLIENT_CPUS=2-3 \
+  RUNS=15 control/.venv/bin/python tests/eval/tenancy_eval.py capped-trace
+```
+
+Confirm time synchronization before measuring, wait for `cluster_state:ok`, and adjust CPU
+IDs to the host.
+The command prints a unique output directory in `results/`. Each repetition keeps the
+limiter log, both tenants' gRPC error logs, Redis health and error snapshots, and raw
+timelines. `REDIS_COMPOSE_PROJECT` also saves timestamped Redis container logs as
+`redis.log`. For a native cluster, save the Redis process logs with the result directory
+and set `REDIS_PORT` if the seed port differs from 7001.
+
+For TCP correlation, capture loopback SYN, FIN and RST headers during the run. For the
+default limiter port, the filter is
+`tcp port 30081 and tcp[tcpflags] & (tcp-syn|tcp-fin|tcp-rst) != 0`. Check the
+client error timestamp against the connection events and the matching limiter and
+Redis logs. The Check handler reports Redis policy outcomes inside gRPC OK replies.
+
 ## 12. Bound model check
 
 - **Setup:** a Python simulation of N instances leasing chunks of size C predicts over-admission;
@@ -140,3 +169,52 @@ that the quota binds. Each cell: request ids allowed / Redis `used` / usage even
 
 Use the measured per-instance throughput (test 7) and the scaling result (test 8). Write every
 assumption next to the number. It is never presented as a measurement.
+
+## Pending validation
+
+### Separate-host scaling and lease bound
+
+Use dedicated Linux hosts for the load generator, each limiter and the Redis Cluster. Lab machines or
+cloud instances can provide the topology. The [AWS kit](../aws/README.md) implements the 1/2/4-limiter
+scaling sweep. Use a disposable cluster because the workloads reset test state. Record the revision,
+binary hashes, host and Redis versions, topology, network RTT and workload parameters with the results.
+Check clock synchronization before the runs and record each Redis master's `TIME` and the load
+generator's monotonic clock throughout. Flag clock steps or drift in the results, with the affected
+trials and their raw traces. The [November clock investigation](thesis/evidence/remeasure_2026-11-01.md)
+shows why this matters to both refill accounting and latency.
+
+- **Scaling.** Hold the Redis topology and key distributions fixed while varying 1, 2 and 4 limiter
+  hosts. Include the leased `api_default` and full Pay `customer` paths. Repeat the November fixed-rate
+  points and raise offered load to find capacity at the p50 and p99 targets. Use five measured runs at
+  each point, after warm-up, and report completed checks/s, speed-up relative to one limiter, p50/p99,
+  sender lag, errors, unanswered and unverified checks, and limiter and Redis resource use. Treat the
+  1,000,000 checks/s figure as a projection until a run at that scale measures it directly.
+- **Lease bound.** Start four limiters with the same `bound_test` rule and target one Redis key.
+  Follow [`burst_accuracy.sh`](../tests/eval/burst_accuracy.sh) for the 1,000-token bucket, 100 tokens/s
+  refill, 1%, 5% and 10% chunk caps and both demand shapes. That script launches loopback limiters.
+  For separate hosts, run the limiter on each host with those settings and pass the four addresses to
+  [`burst_client.py`](../tests/eval/burst_client.py). Preserve event timestamps for
+  [`bound_model.py`](../tests/eval/bound_model.py). Report peak window over-admission for each
+  clock-checked repeat against the corresponding 40, 200 and 400 token bounds. Report incomplete
+  runs and sender lag separately from the measured bound.
+
+### Capped-flood gRPC errors
+
+Follow the [capped merchant flood trace](#capped-merchant-flood-trace), keeping tenant A at 20,000
+checks/s, tenant B at 5,000 checks/s and A's cap at 100 checks/s with a burst of 100. Correlate any
+repeated status 14 with the request timestamp, gRPC error details, limiter logs, Redis cluster
+state and TCP events. Record gRPC transport errors separately from `UNAVAILABLE` or `UNVERIFIED`
+decisions in gRPC `OK` responses. A clean repeat adds observations without closing the root-cause
+question. See [the original and diagnostic runs](thesis/evidence/stable_linux_2026-11-24.md#paired-tenant-flood).
+
+### Billing with measurable replica lag
+
+Repeat [`billing_gate.py`](../tests/eval/billing_gate.py) on a disposable fault cluster with a healthy
+control and primary-kill runs. Record replication offsets before the kill and identify the promoted
+replica. Include a failover with measured replication lag to exercise the window in which an
+acknowledged increment can be missing from the replica. Reconcile final gateway decisions and usage
+events by request ID, then compare per-customer totals with Redis counters and invoice amounts in
+cents. Count retries recovered, requests with no final decision, and unverified decisions separately.
+Report any discrepancy and whether an acknowledged request is missing after promotion. The
+[November audit](thesis/evidence/billing_failover_2026-11-24.md) provides the control and two-failover
+reference.

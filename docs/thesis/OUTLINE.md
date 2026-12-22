@@ -55,10 +55,11 @@ Source material: module READMEs under `src/`.
 ## Chapter 5. Evaluation (12 to 14 pages, Week 8)
 
 5.1 Setup (hardware, software versions, topology).
-5.2 to 5.10 One section per test in [EVALUATION.md](../EVALUATION.md).
-5.11 Profile and bottlenecks (flamegraph).
-5.12 Extrapolation to 1M checks/s with assumptions.
-5.13 Discussion: what the numbers mean, and threats to validity (laptop, Docker networking).
+5.2 to 5.10 Correctness, lease bounds, performance, faults, isolation, ablation and profiling.
+5.11 Extrapolation to 1M checks/s with assumptions.
+5.12 Merchant evaluation.
+5.13 November validation: open-loop baseline, tenant isolation and billing through primary promotion.
+5.14 Discussion: what the results support, shared-host limits and the remaining validation.
 
 ## Chapter 6. Conclusion (3 to 4 pages, Week 9)
 

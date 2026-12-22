@@ -37,7 +37,7 @@ problem in two.
   id, reset once a day by Redis's clock, and correct under plan changes and three overage policies.
 - **Burst limits** are served from leases: tokens an instance takes from Redis in chunks and hands
   out with one atomic operation. Over any window they admit at most N × C beyond an exact limiter, for
-  N instances and a chunk cap C; the bound is proved and measured.
+  N instances and a chunk cap C, when Redis time advances in line with elapsed time.
 - **Around both:** a deny cache answers customers out of quota without Redis, a plan cache is kept
   fresh by Pub/Sub, and each plan has a policy for when Redis fails.
 - **For many API owners (merchants):** each merchant's customers are named apart from an API key
@@ -45,26 +45,23 @@ problem in two.
   each month's billable totals in the same atomic step as its decision, and invoices are made from them.
   A merchant's backend capacity is a leased bucket with a reserve for paying customers.
 
-The evaluation tests the two halves of the claim separately, on one laptop.
+The evaluation used a WSL2 laptop for the correctness and fault experiments, with follow-up
+performance tests on clock-checked Ubuntu VMs.
 - **Exactness:** quotas were exact in 20 of 20 adversarial runs on four instances, and 22.6 million
   checks matched a reference model.
-- **The bound:** over-admission measured 34.7, 189.0 and 381.4 tokens against bounds of 40, 200 and
-  400, within 0.3 tokens of a model.
-- **Speed:** a leased check costs about as much as gRPC alone: up to 105,000 checks per second per
-  instance, 400,000 with batches of 10, and a p99 of 0.58 ms at 10,000 per second. A full quota check
-  makes two Redis round trips: 26,000 to 42,000 per second per instance.
-- **Failures:** a slow, silent or killed Redis master affected only its own customers, and no call
-  failed.
-- **Merchants:**
-  - Merchants were isolated, and floods refused by their own limits or by the operator's check rate cost
-    the others almost nothing.
-  - Limit changes applied on two instances within 16 ms.
-  - Invoices equalled the metered usage for every customer, also with a master killed.
-  - Tenancy cost less than the measurement noise, and 10,000 merchants of 100 customers needed 193 bytes
-    of Redis memory per customer.
+- **The bound:** the October tests measured 34.7, 189.0 and 381.4 tokens of over-admission against
+  bounds of 40, 200 and 400. A later WSL2 clock step showed why the bound depends on Redis time.
+- **Speed:** on one Ubuntu VM, median p99 was 0.215 ms at 20,000 leased checks/s and 0.490 ms at
+  5,000 full Pay checks/s. Both workloads met the p50 and p99 targets at those rates.
+- **Merchant isolation:** nine of nine access and data checks passed. Across five paired flood runs,
+  a tenant-wide cap reduced the other tenant's median p99 by 56.1%. One capped run produced nine
+  gRPC errors, and a follow-up with 750,000 checks did not reproduce them.
+- **Billing:** gateway decisions, Redis counters, usage events and invoice previews reconciled for all
+  40 customers in three runs, including two Redis primary failovers. In those two runs, 1,193 requests
+  exhausted their retries. Asynchronous replication can still lose an acknowledged update.
 
-From these measurements, 1,000,000 checks per second is estimated to need 15 to 50 instances and 17
-Redis masters; it was not measured.
+The cluster target of 1,000,000 checks per second remains a projection pending separate-host tests
+of scaling and the lease bound.
 
 **Keywords:** rate limiting, API quotas, multi-tenancy, Redis Cluster, leases, gRPC, C++.
 
@@ -82,8 +79,8 @@ toán làm hai phần.
   khách hàng đổi gói cũng như với ba chính sách vượt hạn mức.
 - **Giới hạn tức thời (burst)** được phục vụ từ các "lease": mỗi máy chủ lấy trước từ Redis một phần
   token và cấp phát cục bộ bằng một thao tác nguyên tử. Trong mọi khoảng thời gian, số lời gọi được
-  cho qua vượt quá một bộ giới hạn chính xác nhiều nhất là N × C, với N máy chủ và kích thước phần C;
-  cận này được chứng minh và đo đạc.
+  cho qua vượt quá một bộ giới hạn chính xác nhiều nhất là N × C, với N tiến trình và kích thước phần C,
+  khi đồng hồ Redis tiến theo thời gian thực.
 - **Xung quanh hai phần trên:** bộ nhớ đệm từ chối trả lời khách hàng đã hết hạn mức mà không cần hỏi
   Redis, bộ nhớ đệm gói được cập nhật qua Pub/Sub, và mỗi gói có chính sách riêng khi Redis gặp sự cố.
 - **Cho nhiều chủ API (merchant):** khách hàng của mỗi merchant được đặt tên riêng, nhờ khóa API được
@@ -92,26 +89,24 @@ toán làm hai phần.
   hóa đơn được lập từ đó. Năng lực xử lý của backend mỗi merchant là một bucket qua lease, có phần dự
   trữ cho khách hàng trả phí.
 
-Phần đánh giá kiểm tra riêng từng nửa của luận điểm, trên một máy tính xách tay.
+Các phép thử độ chính xác và sự cố chạy trên máy tính xách tay dùng WSL2. Các phép đo hiệu năng bổ sung
+chạy trên máy ảo Ubuntu đã kiểm tra đồng hồ.
 - **Độ chính xác:** hạn mức chính xác trong 20/20 lần chạy với bốn máy chủ, và 22,6 triệu lượt kiểm
   tra khớp với một mô hình tham chiếu.
-- **Cận vượt mức:** đo được 34,7, 189,0 và 381,4 token so với cận 40, 200 và 400, lệch mô hình dưới
-  0,3 token.
-- **Tốc độ:** một lượt kiểm tra qua lease tốn gần như bằng gRPC không có bộ giới hạn: đến 105.000
-  lượt/giây mỗi máy chủ, 400.000 khi gộp 10 lượt mỗi lời gọi, p99 0,58 ms ở 10.000 lượt/giây. Một
-  lượt kiểm tra hạn mức đầy đủ cần hai lần hỏi Redis: 26.000 đến 42.000 lượt/giây mỗi máy chủ.
-- **Sự cố:** một nút Redis chậm, im lặng hoặc bị tắt chỉ ảnh hưởng đến khách hàng của chính nút đó,
-  và không lời gọi nào thất bại.
-- **Merchant:**
-  - Các merchant được cô lập với nhau, và những đợt gọi dồn dập bị chặn bởi giới hạn của chính merchant
-    hay bởi giới hạn số lượt kiểm tra do nhà vận hành đặt gần như không ảnh hưởng đến merchant khác.
-  - Thay đổi giới hạn có hiệu lực trên hai máy chủ trong vòng 16 ms.
-  - Hóa đơn khớp với lượng sử dụng đo được của mọi khách hàng, kể cả khi một nút Redis chính bị tắt.
-  - Chi phí của cơ chế đa merchant nhỏ hơn độ nhiễu của phép đo, và 10.000 merchant mỗi merchant 100
-    khách hàng cần 193 byte bộ nhớ Redis cho mỗi khách hàng.
+- **Cận vượt mức:** các phép thử tháng 10 đo được 34,7, 189,0 và 381,4 token so với các cận 40, 200 và
+  400. Lần đo sau trên WSL2 cho thấy bước nhảy đồng hồ Redis có thể làm token được nạp sớm.
+- **Tốc độ:** trên một máy ảo Ubuntu, trung vị p99 là 0,215 ms ở 20.000 lượt/giây qua lease và
+  0,490 ms ở 5.000 lượt/giây với phép kiểm tra đầy đủ gói Pay. Cả hai đạt mục tiêu p50 và p99 tại các
+  mức tải đã đo.
+- **Cách ly merchant:** đạt 9/9 phép kiểm tra dữ liệu và quyền truy cập. Trong năm cặp thử tải, giới hạn
+  tốc độ theo merchant làm giảm trung vị p99 của merchant còn lại 56,1%. Chín lỗi gRPC xảy ra trong
+  một lần chạy có áp dụng giới hạn. Lần theo dõi 750.000 lượt sau đó không tái hiện lỗi.
+- **Hóa đơn:** quyết định của cổng API, bộ đếm Redis, nhật ký sử dụng và bản xem trước hóa đơn khớp
+  cho cả 40 khách hàng trong ba lần thử, gồm hai lần chuyển nút chính Redis. Trong hai lần đó, 1.193
+  yêu cầu hết số lần thử lại. Sao chép bất đồng bộ vẫn có thể làm mất cập nhật đã được xác nhận.
 
-Từ các số đo này, mức 1.000.000 lượt/giây được ước tính cần 15 đến 50 máy chủ và 17 nút Redis chính;
-con số này là ước tính, chưa được đo.
+Mục tiêu 1.000.000 lượt/giây của cả cụm vẫn là số ngoại suy. Cần thử trên các máy riêng để đo khả năng
+mở rộng và kiểm chứng cận lease.
 
 **Từ khóa:** giới hạn tốc độ, hạn mức API, đa khách hàng, Redis Cluster, lease, gRPC, C++.
 

@@ -356,14 +356,18 @@ every Chapter 5 table comes from a script (`scripts/reproduce.sh` regenerates th
       $18,466 for customer checks, at 1M checks/s (estimates).
 - [x] Extrapolation to 1M checks/s with every assumption written out (1 h). Done 2026-10-24 (Chapter 5
       section 5.11, `docs/DESIGN.md` section 9).
-- [ ] (bonus) One AWS run on separate machines, budget alarm first.
+- [ ] (bonus) Measure scaling and repeat the lease-bound test on separate, clock-checked hosts.
+      Lab hosts or cloud instances can provide the topology. See the
+      [validation procedure](EVALUATION.md#pending-validation).
 - [x] Thesis: Chapter 5 (8 h); `DESIGN.md` and `README.md` finished. Draft complete 2026-10-24 (every section
       filled, every table from a script); `DESIGN.md` section 11 written; README status current.
 
-Gate: full thesis draft by Dec 6. Cut first: AWS run, then prices in the cost model.
+Gate: full thesis draft by Dec 6. Cut first: separate-host run, then prices in the cost model.
 
-Gate status: met. 2026-10-25: full draft assembled (`docs/thesis/thesis.docx` and `thesis.pdf`, 71 pages);
-the AWS run is postponed, to be discussed.
+Gate status: met on 2026-10-25 when the full draft was first assembled. The November 24 Ubuntu
+baseline, merchant isolation and Redis failover reconciliation are recorded in
+[Chapter 5.13](thesis/ch5_evaluation.md#513-november-validation). The separate-host run, diagnosis
+of the intermittent gRPC errors and reconciliation under measured replica lag are open.
 
 ## Week 9 (Dec 7 to 15): Review and delivery
 

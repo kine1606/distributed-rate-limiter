@@ -44,8 +44,8 @@ see.
 | G3 | a plan change applies on the next call and keeps the day's usage | mid-day upgrade test; 22 ms from the admin tool to two instances (3.4.4) | met |
 | G4 | one reset instant, 00:00 UTC by the Redis clock | day-rollover test of the quota script; evaluation test 2 | met: yesterday's full counter resets once although two instances meet it at the same moment (`YesterdaysFullCounterResetsOnceForEveryInstance`); 34,425 rollovers in the property tests |
 | G5 | about 1,000,000 checks per second on a cluster | an estimate from per-instance measurements (3.8), never reported as a measurement | estimated in 3.8 |
-| G6 | p50 below 500 µs and p99 below 2 ms per check | latency at fixed arrival rates, measured at the client (an upper bound on the server-side figure) | met by leased rules up to 20,000 checks/s per instance (p50 0.43 ms, p99 1.45 ms; final build, `open_loop_2026-10-24.md`); at 40,000/s p99 3.30 ms. The full customer check meets the p99 at 5,000/s (1.88 ms) but not the p50 (0.94 ms): it needs two Redis round trips |
-| G7 | over-admission of a leased limit at most N × C in any window | proof (3.5.3); seeded harness over 100,000 seeds; measurement on the cluster | proved and measured: at most 381.5 tokens against 400 at a 10% cap, a model within 0.3 tokens (3.5.4) |
+| G6 | p50 below 500 µs and p99 below 2 ms per check | latency at fixed arrival rates, measured at the client | November Ubuntu VM met both targets: leased p50/p99 of 0.140/0.215 ms at 20,000 checks/s and full Pay p50/p99 of 0.332/0.490 ms at 5,000 checks/s (5.13.1) |
+| G7 | over-admission of a leased limit at most N × C in any window when Redis time advances at the real-time refill rate | proof (3.5.3), seeded harness and cluster measurement | October tests supported the bound. A stable-clock run on separate hosts remains open (5.4). |
 | G8 | an over-quota flood is refused locally; an overloaded instance refuses at once | unit tests; microbenchmark of the deny cache (3.6.1); flood test | met: a flood of 74,881 denials a second cost 2 Redis calls in 10 s; p99 of a denial 0.61 ms at 10,000/s |
 | G9 | documented behaviour per plan when Redis is slow or down | a master killed under load (3.7.3) | met |
 
@@ -497,7 +497,8 @@ between a refill landing and the parked check that asked for those tokens taking
 Steps 4 and 5 exist to keep this invariant; 3.5.4 explains how its absence was found.
 
 **Theorem.** Let N instances serve one bucket of capacity `limit` and refill rate r, each holding at
-most C tokens. Over any interval [a, b], the tokens admitted satisfy
+most C tokens. Assume Redis time advances in line with elapsed time, so the bucket accrues at most
+r·(b − a) tokens during the real-time interval [a, b]. The tokens admitted satisfy
 
     admitted(a, b) ≤ limit + r·(b − a) + N·C.
 
@@ -787,11 +788,9 @@ The measurements behind this section are in `docs/thesis/evidence/reliability_20
 
 ## 3.8 Capacity math
 
-Goal G5 asks for about 1,000,000 checks per second, which is a figure for a cluster of machines. This
-thesis has one laptop, so this section does what Section 1.3 announced: it takes what one instance
-and one Redis master were measured to do, and computes how many of each the target would need, with
-every assumption named. **The results are estimates, not measurements.** The final version, with the
-scaling measurements, is in Chapter 5 (5.11).
+Goal G5 asks for about 1,000,000 checks per second across a cluster. This section uses the laptop
+measurements for one instance and one Redis master to estimate how many of each the target would
+need. Chapter 5 (5.11) gives the estimates and their assumptions.
 
 ### 3.8.1 Inputs
 

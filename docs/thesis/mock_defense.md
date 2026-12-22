@@ -39,7 +39,7 @@ Slide timings, for the speaker:
 3. **The bound:** can the lease admit more than N × C? (sheet) Then the follow-ups F1 to F3 below.
 4. **Speed:** where does the time go? Was the load generator the bottleneck? (sheet)
 5. **Failures:** a Redis master dies? Could retries make an outage worse? (sheet)
-6. **Scale:** one laptop cannot do 1M/s, so is the claim false? Why only one machine? (sheet) Then F4.
+6. **Scale:** what did the shared Ubuntu VM measure, and what needs separate hosts? (sheet) Then F4.
 7. **Phase 2:** can one merchant see or slow another? Why trust the invoice? A customer upgrades
    mid-month? A payment fails? (sheet) Then F5 and F6.
 8. **Security:** how do you know it is secure? Why no client certificates? (sheet) Then F7.
@@ -52,13 +52,13 @@ Slide timings, for the speaker:
 | F1 | Why a Lua script and not `MULTI`/`EXEC` or `WATCH`? | A script reads, decides and writes in one atomic step on the server, in one round trip. `WATCH` retries on contention, which a hot customer would cause on every call. |
 | F2 | What is C, and who chooses it? | The lease chunk: at most 10% of the limit by default (`lease_chunk_pct`), adapting to demand. A smaller C tightens the bound and costs more refills; the bound was measured at caps of 1%, 5% and 10% (34.7, 189.0 and 381.4 tokens against 40, 200 and 400). |
 | F3 | Why is the quota not leased too? | It is billed, so it must be exact: one atomic script a check. Only large plain daily plans lease it, within their own bound, and monthly, boosted or topped-up plans never do, because only the script sees the Redis clock. |
-| F4 | How do you know instances scale linearly? | I don't yet; it is labelled as an assumption. The AWS kit (`aws/README.md`) measures 1, 2 and 4 limiters on separate machines, for about 2 USD. |
-| F5 | What if Redis loses the counter in a failover? | The last unreplicated increments can be lost; invoices then undercount, in the customer's favour. Three runs with a killed master lost nothing, and this is stated as a limit. Waiting for a replica (`WAIT`) would close the gap at a round trip per check. |
+| F4 | How would you test the linear scaling assumption? | Run 1, 2 and 4 limiters with separate hosts for the load generator, limiters and Redis. Compare throughput at the same latency targets for both request paths. Keep the 1M/s figure as a projection until it is demonstrated at that scale. |
+| F5 | What if Redis loses a counter update in a failover? | The promoted replica can be missing an acknowledged update, which can undercount an invoice. In November all three trials, including two with promotion, reconciled. In those two fault trials 1,193 requests exhausted retries. Next, repeat with measured replica lag and reconcile by request ID. |
 | F6 | Why per-merchant capacity after the burst check, not before? | So a call refused for capacity is never counted or billed. The noisy-merchant test found it then cost Redis for floods, so a known-empty capacity now refuses from the lease first. |
 | F7 | What did the security reviews find? | Last time, 7 findings. The worst: a customer key starting with `}` split its Redis keys across masters, so a paid plan could be used uncounted. Keys with `{` or `}` are now refused, with a test that fails without the fix. |
 | F8 | Phase 2 doubled the scope: was it needed? | The thesis is about selling access by plan. Without merchants, billing and capacity, it answered only "how to check a quota", not "how to run it as a service". Phase 1's claims did not change. |
 | F9 | What is yours, and what is a library? | Libraries: gRPC, redis-plus-plus, FastAPI. Mine: the engines, the lease table, the scripts and their proof, the control plane, and every test and benchmark. |
-| F10 | Three more months: what first? | Measure on separate machines; lease the burst limit per customer (closing the noisy-neighbour gap); a real payment provider. |
+| F10 | Three more months: what first? | Measure scaling and the lease bound on clock-checked separate hosts, keep tracing the capped flood for a recurrence of the nine gRPC errors, and audit failover under measured replica lag. |
 
 ## 4. Scoring the rehearsal
 

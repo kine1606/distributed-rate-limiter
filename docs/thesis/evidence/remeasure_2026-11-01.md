@@ -58,3 +58,23 @@ equal to real elapsed time, so it stays as it is.
 `wsl --shutdown` from Windows, then check that `redis-cli -p 7001 TIME` and Windows agree
 over a minute before `bench/run_matrix.sh`, `bench/open_loop.sh` and
 `tests/eval/burst_accuracy.sh`.
+
+## WSL clock-source checks, 2026-11-24
+
+On the same WSL2 host, each check compared Linux monotonic time with the Windows Stopwatch and
+Linux wall time with Windows UTC. Each trace had 67 samples at roughly one-second intervals.
+The temporary clock-source checks also queried `TIME` on all three masters of an isolated Redis
+7.0.15 cluster. Redis tracked Linux wall time within 1.2 ms across those checks.
+
+| WSL clock source | Windows elapsed | WSL monotonic difference | Largest change in wall-time offset |
+| --- | ---: | ---: | ---: |
+| `tsc` (original) | 66.516 s | −8.332% | 2.856 s |
+| `hyperv_clocksource_tsc_page` | 66.625 s | −8.334% | 2.848 s |
+| `hyperv_clocksource_msr` | 66.620 s | −5.019% | 3.715 s |
+| `acpi_pm` | 66.590 s | −5.328% | 2.902 s |
+
+All four checks showed clock drift large enough to distort the timing results. The original `tsc`
+source was restored. The [five-run open-loop baseline](stable_linux_2026-11-24.md#p0-open-loop-baseline)
+was completed on a clock-checked Ubuntu VM. The burst-bound repeat on separate hosts remains open.
+The WSL2 Release regression passed all 345 CTest entries. The raw clock traces and regression log
+are in `results/2026-11-24_benchmark_clock_preflight_83snhbfc/`.

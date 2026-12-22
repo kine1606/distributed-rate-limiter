@@ -5,13 +5,14 @@ most checks without a round trip to shared storage. The design splits the two ki
 - **Daily quotas, which are billed, are decided in Redis by atomic Lua scripts:** exact, deduplicated
   by request id, and reset once by Redis's clock.
 - **Burst limits are served from leases:** tokens an instance takes from Redis in chunks and hands out
-  with one atomic operation. Their over-admission is proved to stay below N × C, the number of
-  instances times the chunk cap.
+  with one atomic operation. When Redis time advances in line with elapsed time, their over-admission
+  is at most N × C, the number of instances times the chunk cap.
 
 Between the two sit:
 - a deny cache, which answers a customer out of quota locally;
 - a plan cache, kept fresh by Redis Pub/Sub;
-- a failure policy per plan: paid plans fail open, Free plans fail closed.
+- a failure policy per plan. The Free and Pay presets fail closed and fail open, respectively. The
+  billing failover trials deliberately configured the postpaid plan to fail closed.
 
 It then made the limiter a service for many API owners (merchants), without changing how a check is
 decided:
@@ -31,22 +32,23 @@ decided:
 | G2 retries not counted twice | 9,608 duplicates sent at once to two instances, each counted once (5.2) | met |
 | G3 plan changes apply at once | an upgrade reached two instances 22 ms after the admin tool started; usage kept (5.3) | met |
 | G4 one reset instant | a full counter from yesterday resets once though two instances meet it at once; 34,425 simulated rollovers (5.3) | met |
-| G5 about 1,000,000 checks/s on a cluster | estimated, not measured: 15 to 50 instances for leased rules, depending on the latency target, and 17 Redis masters for customer checks, about $18,500 a month on demand (5.11) | estimated |
-| G6 p50 < 500 µs, p99 < 2 ms | leased rules: p50 0.43 ms, p99 1.45 ms at 20,000 checks/s per instance. The customer check: p99 1.88 ms at 5,000/s, but p50 0.94 ms, because it needs two Redis round trips (5.6) | met for leased rules; p99 only for customer checks |
-| G7 over-admission at most N × C | proved; 100,000 seeded schedules; measured 34.7, 189.0 and 381.4 tokens against 40, 200 and 400, with a model within 0.3 tokens (5.4) | met |
+| G5 about 1,000,000 checks/s on a cluster | model projects 15 to 50 instances for leased rules depending on the latency target, and 17 Redis masters for cached-plan customer checks (5.11) | projection, pending multi-host measurement |
+| G6 p50 < 500 µs, p99 < 2 ms | November Ubuntu VM: leased p50/p99 of 0.140/0.215 ms at 20,000 checks/s and full Pay p50/p99 of 0.332/0.490 ms at 5,000 checks/s, medians of five runs each (5.13.1) | met at both tested rates |
+| G7 over-admission at most N × C | proved under the Redis clock assumption. The October runs measured 34.7, 189.0 and 381.4 tokens against bounds of 40, 200 and 400. A WSL2 clock step invalidated that assumption in the November repeat (5.4) | supported on a shared host under the stated assumption |
 | G8 floods refused locally | 74,881 denials a second cost Redis 2 calls in 10 s; without the deny cache, throughput falls by 64.6% (5.5, 5.9) | met |
-| G9 documented behaviour when Redis fails | a slow, silent or killed master costs only its own customers their plan's policy; no call failed; recovery in 4 to 5 s after a kill (5.7) | met |
-| G10 merchants isolated | 9 of 9 isolation checks, 4 of them failing with a planted shared namespace. Floods of unknown keys, or over a merchant's check rate, capacity or quota, cost Redis at most 1,440 calls a second; the others got every call (5.12) | met; a flood over one customer's burst needs the operator's check rate |
+| G9 documented behaviour when Redis fails | the October controlled faults reached the affected slots' configured policies. The November fail-closed trials ended with 1,193 requests exhausting retries and zero `UNVERIFIED` decisions (5.7, 5.13.3) | policy observed in the tested faults |
+| G10 merchants isolated | 9 of 9 isolation checks passed again. Across five paired Ubuntu flood tests, the cap cut the other tenant's median p99 by 56.1% and Redis commands by 65.8%. One capped run contained nine gRPC errors (5.12, 5.13.2) | access isolation verified and flood benefit measured |
 | G11 a change applies everywhere within 1 s | on both of two instances within 6.6 ms of the API's answer, at most 16 ms with the API call (5.12) | met |
-| G12 invoices equal metered usage | 3 runs, 2 with a master killed: invoices equal the counters and the gateway's view for every customer (5.12) | met in every run; a failover can still lose a write (6.2) |
+| G12 invoices equal metered usage | four accounting records agreed for all 40 customers in three November trials, including two primary promotions (5.13.3) | reconciled in tested trials |
 | G13 overage within the spending cap | 2.3 million checks equal to a model, about 10,030 billed overage answers per configuration; a planted cap bug caught at seed 2 (5.12) | met |
-| G14 capacity plus N × C, reserve kept | at most 1,003.2 a second against 1,000; paying customers kept every call up to the reserve; 2,000 seeds within the bound (5.12) | met; beyond the reserve paid calls compete with Free ones |
+| G14 capacity plus N × C, reserve kept | at most 1,003.2/s against 1,000/s. Paid calls kept the reserve. All 2,000 seeds stayed within the bound (5.12). | met at tested load |
 
 **The engineering rules held,** measured rather than assumed:
 - *The lease hot path* takes no lock and makes no allocation (microbenchmark, profile). The limiter's
   own code is 4 to 6% of the CPU under load.
-- *Every test passes under the sanitizers:* 281 tests in release, AddressSanitizer and
-  ThreadSanitizer, plus 48 tests of the control plane, with 97.1% line coverage.
+- *Regression tests:* the saved November release run passed all 345 CTest entries, including the
+  Python tool suite. The earlier sanitizer and coverage runs are reported separately in the
+  project records. See [the regression and clock record](evidence/remeasure_2026-11-01.md).
 
 **One intermediate target was not met.** A leased instance at four times the strict baseline would be
 101,204 checks/s. On the laptop, gRPC with no limiter at all runs at 82,700 to 91,200, so no limiter
@@ -56,24 +58,34 @@ instance reached 400,187 checks/s (5.10).
 **What the numbers say about the design:**
 - **Leases pay where keys repeat:** 1.7 times strict on Zipf keys, 5.2 times on one hot key, and
   nothing when keys are spread so thin that each is seen once (5.6).
-- **The customer check's cost is two Redis round trips.** That cost, not the limiter's code, sets its
-  latency and the number of Redis masters it needs.
+- **The cached-plan full Pay check makes two Redis round trips.** Their cost matters for latency and
+  for sizing Redis as traffic grows. The November baseline established a 5,000 checks/s operating
+  point on a shared VM.
 
 ## 6.2 Limitations
 
-**The evidence:**
-- **One laptop.** Load generator, limiter and Redis share 12 hardware threads, and Redis runs in
-  Docker on loopback. Throughput is a lower bound, the noise is often ±10%, and scaling across
-  instances is estimated, not measured. The Universal Scalability Law could not stand in for that
-  measurement: it does not fit one instance's curve (5.6).
-- **Synthetic traffic.** Uniform and Zipf keys model traffic; no trace of real traffic was replayed.
+**The evidence**
+
+- **Shared hosts.** Each laptop or Ubuntu VM test colocated the load generator, limiter and Redis.
+  The tests characterize their respective setups. Separate-host scaling and real network costs remain
+  open, and the single-instance Universal Scalability Law fit cannot validate linear scaling (5.6).
+- **Redis time.** On November 1 the WSL2 Redis clock stepped forward by up to 3.7 s and six runs
+  exceeded the real-time lease bound. The November Ubuntu baseline verified the clock for its
+  latency runs. A stable-clock multi-host bound experiment is still needed (5.4, 5.13.1).
+- **Intermittent RPC errors.** All nine gRPC `UNAVAILABLE` errors in the Ubuntu merchant flood
+  experiment occurred in one capped repetition. The instrumented follow-up completed 750,000
+  tenant B checks without an error. The cause stays open (5.13.2).
+- **Synthetic traffic.** Uniform and Zipf keys model traffic, and the evaluation did not replay a
+  production trace.
 
 **The design:**
 - **One region.**
-- **A failover can lose increments** that a master acknowledged but had not replicated, so the
-  promoted replica counts low. Invoices are made from those counters (3.9.6), so such a call would go
-  unbilled, in the customer's favour; the usage events give a second record to reconcile against.
-- **Paid plans fail open.** While Redis cannot answer, their calls are allowed uncounted.
+- **A failover can lose acknowledged increments.** A promoted replica can be missing an increment
+  that the failed primary acknowledged, which can undercount the quota and invoice (3.9.6). The
+  November trials reconciled all customers, and the gateway and usage logs are independent records
+  for auditing that risk in future runs.
+- **Plans configured to fail open allow uncounted requests** while Redis cannot answer. The limiter
+  marks those decisions `UNVERIFIED`.
 - **Burst checks are not deduplicated,** and an over-burst flood within quota costs a Redis call per
   attempt, which slowed other tenants on the same master (5.8).
 - **Plan reads grow with instances times customers,** and leases are never evicted.
@@ -91,9 +103,19 @@ instance reached 400,187 checks/s (5.10).
 
 ## 6.3 Future work
 
-- **Run the evaluation on separate machines** (planned as a cloud run and not done). This would turn the
-  extrapolation of 5.11 into a measurement and test its assumptions, starting with linear scaling
-  across instances and a master's capacity for the quota script.
+- **Measure scaling and the lease bound on separate hosts.** Use clock-checked Linux hosts for the
+  load generator, each limiter and Redis. Vary the number of limiter hosts (1, 2 and 4) and measure
+  leased and full Pay capacity at fixed rates with latency and outcome counts. Repeat the burst
+  experiment with the original caps and demand shapes, including steady overload and an idle period
+  followed by a burst. Report the rates actually achieved and use them to test the assumptions in the
+  1,000,000 checks/s projection. See [the validation procedure](../EVALUATION.md#pending-validation).
+- **Trace a recurrence of the capped-flood errors.** Collect gRPC status and details with timestamps,
+  limiter and Redis logs, cluster snapshots and TCP connection events in the same run. Correlate the
+  records for failed calls and report the error count even if the cause cannot be established.
+- **Exercise the billing replication gap.** Compare gateway decisions and the per-request usage logs
+  with counters and invoice totals after primary promotion, including a run with measured replica
+  lag. Record requests that exhausted retries and `UNVERIFIED` decisions separately. The reconciliation
+  should report any missing acknowledged usage by request ID where the logs support it.
 - **Lease the burst limit per customer, or deny locally until Redis's retry time.** This closes the
   noisy-neighbour gap and moves most customer checks to the leased path.
 - **Route each customer to one instance** (consistent hashing in the gateway). Plan reads would fall
