@@ -59,7 +59,11 @@ a { color: var(--accent); }
 .rows { margin-top: 9px; }
 .auth, .checkout { max-width: 590px; margin-inline: auto; }
 .auth form, .checkout-actions { margin-top: 18px; display: grid; gap: 8px; }
-.checkout h1 { margin-top: 16px; }
+.checkout h1, .auth a + h1 { margin-top: 16px; }
+#gift { margin-top: 22px; }
+#gift ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
+#gift-delivery, #gift-created { margin-top: 14px; }
+#gift-link { margin-top: 8px; }
 .checkout .state { margin-top: 12px; display: inline-block; }
 label { display: block; font-size: .86rem; color: var(--muted); }
 input, textarea {

@@ -58,6 +58,7 @@ async def run():
     before = await shop.pilot_report()
     assert before['controls']['sales_paused'] and before['controls']['generation_paused']
     assert before['orders'].get('pending') == 1
+    assert (before['gifts']['claimed'], before['gifts']['used']) == (1, 1)
     assert (await ledger.balance('bob'))['wallet_credits_available'] == '0.0'
     original = await ledger.get('alice', evidence['receipt_id'])
     assert original['state'] == 'settled' and original['response']['credits_charged'] == evidence['charge']
@@ -135,9 +136,9 @@ def login(client, stage, workspace):
     assert "Secure" in response.headers["set-cookie"] and "HttpOnly" in response.headers["set-cookie"]
 
 
-def quote(client, key="initial"):
+def quote(client, key="initial", checkout_type="self"):
     return client.post("/v1/shop/orders", headers={**UI, "Idempotency-Key": key},
-                       json={"package_id": "standard", "version": 1})
+                       json={"package_id": "standard", "version": 1, "checkout_type": checkout_type})
 
 
 def pay(client, order, outcome):
@@ -147,6 +148,30 @@ def pay(client, order, outcome):
 def text(client, key, request):
     return client.post("/v1/text", headers={"Authorization": f"Bearer {key}", "Idempotency-Key": request},
                        json={"input": "A staging request.", "max_output_tokens": 32})
+
+
+def rehearse_gift(stage, buyer, recipient):
+    """Follow one gift payment to the recipient's first charged request."""
+    assert quote(buyer, "gift", "gift").json()["error"] == "gifts_unavailable"
+    stage.operator("enable-gifts")
+    order = quote(buyer, "gift", "gift").raise_for_status().json()
+    assert pay(buyer, order, "paid")["gift_status"] == "ready"
+
+    def issue():
+        return buyer.post(f"/v1/shop/orders/{order['id']}/gift-code", headers=UI).raise_for_status().json()["claim_code"]
+
+    def claim(code):
+        return recipient.post("/v1/shop/gifts/claim", headers=UI, json={"code": code})
+
+    cancelled = issue()
+    stage.operator("revoke-gift-code", order["id"])
+    assert claim(cancelled).json()["error"] == "gift_not_found"
+    assert claim(issue()).raise_for_status().json()["credits"] == order["credits"]
+    key = recipient.post("/v1/shop/keys", headers=UI).raise_for_status().json()["api_key"]
+    charged = text(recipient, key, "gift-text").raise_for_status().json()["credits_charged"]
+    assert buyer.get(f"/v1/shop/orders/{order['id']}").json()["gift_status"] == "claimed"
+    assert stage.operator("audit")["ok"] and stage.operator("audit-checkouts")["ok"]
+    return {"claimed": True, "recipient_charge": charged}
 
 
 def latency(call, n):
@@ -212,6 +237,7 @@ def rehearse(stage):
         timings = {"pricing": latency(lambda _: alice.get("/v1/pricing"), 8),
                    "paid_text_mock": latency(lambda i: text(alice, key, f"sample-{i}"), 8)}
 
+        gift = rehearse_gift(stage, alice, carol)
         stage.operator("pause")
         assert text(alice, key, "pause-probe").json()["error"] == "generation_paused"
         assert alice.get(receipt["status_url"], headers={"Authorization": f"Bearer {key}"}).status_code == 200
@@ -247,7 +273,7 @@ def rehearse(stage):
             exercise_outage(stage, alice, service)
         assert stage.operator("audit")["ok"]
         assert stage.operator("audit-checkouts")["ok"]
-        print(json.dumps({"passed": True, "restore": recovered, "latency": timings}, indent=2))
+        print(json.dumps({"passed": True, "gift": gift, "restore": recovered, "latency": timings}, indent=2))
 
 
 if __name__ == "__main__":

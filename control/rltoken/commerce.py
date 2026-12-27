@@ -19,6 +19,7 @@ from .ledger import NANOS_PER_TENTH
 LOGGER = logging.getLogger("uvicorn.error.rltoken")
 CHECKOUT_TTL = timedelta(minutes=30)
 SESSION_SECONDS = 8 * 60 * 60
+GIFT_CODE = re.compile(r"gift_[A-Za-z0-9_-]{43}")
 TRANSITIONS = {
     "open": {"pending", "paid", "failed"},
     "pending": {"paid", "failed"},
@@ -38,6 +39,12 @@ def public_pack(row):
     return {key: value for key, value in row.items() if key != "published"}
 
 
+def gift_status(row):
+    if row["state"] != "paid":
+        return row["state"]
+    return "ready" if row["grant_id"] is None else "claimed"
+
+
 def public_order(row):
     fields = ("id", "package_id", "version", "credits", "amount_minor", "currency",
               "tariff_id", "checkout_type", "state", "issue", "payment_id", "provider_status",
@@ -45,7 +52,8 @@ def public_order(row):
     return {key: row[key] for key in fields if key in row} | {
         "created_at": row["created_at"].isoformat(), "expires_at": row["expires_at"].isoformat(),
         "checkout_url": f"/sandbox/checkout/{row['id']}",
-    }
+    } | ({"gift_status": gift_status(row), "gift_code_active": row["gift_digest"] is not None}
+         if row["checkout_type"] == "gift" else {})
 
 
 class Commerce:
@@ -57,8 +65,14 @@ class Commerce:
 
     async def shop_lock(self, db):
         # Checkout paths acquire shop before wallet. Inference only acquires wallet and platform.
-        await db.execute("SELECT slot_limit, workspace_limit, sales_paused FROM token_shop WHERE singleton FOR UPDATE")
+        await db.execute("""
+            SELECT slot_limit, workspace_limit, sales_paused, gifts_enabled FROM token_shop WHERE singleton FOR UPDATE
+        """)
         return await db.fetchone()
+
+    async def order_event(self, db, order_id, kind, actor):
+        await db.execute("INSERT INTO token_order_events (order_id, kind, actor) VALUES (%s,%s,%s)",
+                         (order_id, kind, actor))
 
     async def publish(self, catalog: Catalog):
         async with self.ledger.transaction() as db:
@@ -84,10 +98,12 @@ class Commerce:
                         )
                     """, terms)
 
-    async def published(self):
+    async def offers(self):
         async with self.ledger.transaction() as db:
+            await db.execute("SELECT gifts_enabled FROM token_shop WHERE singleton")
+            offers = await db.fetchone()
             await db.execute("SELECT * FROM token_packs WHERE published ORDER BY package_id")
-            return [public_pack(row) for row in await db.fetchall()]
+            return offers | {"packs": [public_pack(row) for row in await db.fetchall()]}
 
     async def expire_open(self, db):
         # An unpaid provider session may close automatically. Delayed captures retain their slot.
@@ -102,7 +118,7 @@ class Commerce:
             FROM expired e WHERE o.id = e.order_id
         """)
 
-    async def checkout(self, workspace, key, package_id, version):
+    async def checkout(self, workspace, key, package_id, version, checkout_type="self"):
         async with self.ledger.transaction() as db:
             limits = await self.shop_lock(db)
             await self.expire_open(db)
@@ -110,23 +126,27 @@ class Commerce:
                              (workspace, sha256_hex(key)))
             existing = await db.fetchone()
             if existing:
-                if (existing["package_id"], existing["version"]) != (package_id, version):
+                if (existing["package_id"], existing["version"], existing["checkout_type"]) != (
+                        package_id, version, checkout_type):
                     raise CheckoutError(409, "idempotency_conflict")
                 return existing, False
             if limits["sales_paused"]:
                 raise CheckoutError(503, "sales_paused")
+            if checkout_type == "gift" and not limits["gifts_enabled"]:
+                raise CheckoutError(503, "gifts_unavailable")
             await db.execute("SELECT * FROM token_packs WHERE package_id = %s AND published", (package_id,))
             pack = await db.fetchone()
             if pack is None:
                 raise CheckoutError(404, "offer_unavailable")
             if pack["version"] != version:
                 raise CheckoutError(409, "offer_changed", offer=public_pack(pack))
+            # Self-use and gift purchases have separate workspace limits and share the pilot slots.
             await db.execute("""
-                SELECT COUNT(*) AS used, COUNT(*) FILTER (WHERE workspace = %s) AS workspace_used, COUNT(*) FILTER (
-                    WHERE workspace = %s AND package_id = %s
-                ) AS used_by_buyer FROM token_orders
+                SELECT COUNT(*) AS used, COUNT(*) FILTER (WHERE mine) AS workspace_used,
+                       COUNT(*) FILTER (WHERE mine AND package_id = %s) AS used_by_buyer
+                FROM (SELECT *, workspace = %s AND checkout_type = %s AS mine FROM token_orders) AS orders
                 WHERE state IN ('open','pending','paid','disputed','review') OR grant_id IS NOT NULL
-            """, (workspace, workspace, package_id))
+            """, (package_id, workspace, checkout_type))
             used = await db.fetchone()
             limit = pack["max_purchases_per_workspace"]
             if limit is not None and used["used_by_buyer"] >= limit:
@@ -143,10 +163,11 @@ class Commerce:
                 raise CheckoutError(503, "pilot_funding_unavailable")
             await db.execute("""
                 INSERT INTO token_orders (
-                    id, workspace, idem, package_id, version, credits, amount_minor, currency, tariff_id, expires_at
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp() + %s) RETURNING *
+                    id, workspace, idem, package_id, version, credits, amount_minor, currency, tariff_id,
+                    checkout_type, expires_at
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp() + %s) RETURNING *
             """, (uuid4().hex, workspace, sha256_hex(key), package_id, version, pack["credits"], pack["amount_minor"],
-                  pack["currency"], pack["tariff_id"], CHECKOUT_TTL))
+                  pack["currency"], pack["tariff_id"], checkout_type, CHECKOUT_TTL))
             order = await db.fetchone()
             await db.execute("""
                 INSERT INTO token_sandbox_payments (id, order_id, status, amount_minor, currency)
@@ -158,15 +179,63 @@ class Commerce:
         async with self.ledger.transaction() as db:
             await self.shop_lock(db)
             await self.expire_open(db)
+            # A claimed gift's grant shows the recipient's usage, so the buyer's view leaves it out.
             await db.execute("""
                 SELECT o.*, p.id AS payment_id, p.status AS provider_status,
                        g.spent_tenths, g.held_tenths, g.reversed_tenths
                 FROM token_orders o JOIN token_sandbox_payments p ON p.order_id = o.id
-                LEFT JOIN token_grants g ON g.id = o.grant_id
+                LEFT JOIN token_grants g ON g.id = o.grant_id AND o.checkout_type = 'self'
                 WHERE o.workspace = %s AND (%s::text IS NULL OR o.id = %s)
                 ORDER BY o.created_at DESC LIMIT 100
             """, (workspace, order_id, order_id))
             return [public_order(row) for row in await db.fetchall()]
+
+    async def rotate_gift_code(self, order_id, workspace=None):
+        """Give the buyer a new claim code, or only cancel the current one for the operator."""
+        code = "gift_" + secrets.token_urlsafe(32) if workspace is not None else None
+        async with self.ledger.transaction() as db:
+            await self.shop_lock(db)
+            await db.execute("""
+                SELECT * FROM token_orders
+                WHERE id = %s AND checkout_type = 'gift' AND (%s::text IS NULL OR workspace = %s)
+            """, (order_id, workspace, workspace))
+            order = await db.fetchone()
+            if order is None:
+                raise CheckoutError(404, "order_not_found")
+            if gift_status(order) != "ready":
+                raise CheckoutError(409, "gift_not_ready", gift_status=gift_status(order))
+            await db.execute("UPDATE token_orders SET gift_digest = %s WHERE id = %s",
+                             (sha256_hex(code) if code else None, order_id))
+            await self.order_event(db, order_id, "code_issued" if code else "code_revoked", workspace or "operator")
+        return code
+
+    async def claim_gift(self, workspace, code):
+        """Grant a paid gift to the first workspace that redeems its code. Refunds take the same shop lock."""
+        if not GIFT_CODE.fullmatch(code):
+            raise CheckoutError(404, "gift_not_found")
+        async with self.ledger.transaction() as db:
+            await self.shop_lock(db)
+            await db.execute("""
+                SELECT o.*, p.revision AS provider_revision
+                FROM token_orders o JOIN token_sandbox_payments p ON p.order_id = o.id WHERE o.gift_digest = %s
+            """, (sha256_hex(code),))
+            order = await db.fetchone()
+            if order is None:
+                raise CheckoutError(404, "gift_not_found")
+            if order["claimed_by"] not in (None, workspace):
+                raise CheckoutError(409, "gift_claimed")
+            # An undelivered payment change can be a refund or a dispute.
+            if order["state"] != "paid" or order["provider_revision"] != order["payment_revision"]:
+                raise CheckoutError(409, "gift_unavailable")
+            if order["claimed_by"] is None:
+                await self.ledger.workspace_lock(db, workspace)
+                grant_id, _ = await self.ledger.grant_locked(
+                    db, workspace, f"order:{order['id']}", order["credits"] * 10,
+                )
+                await db.execute("UPDATE token_orders SET claimed_by = %s, grant_id = %s WHERE id = %s",
+                                 (workspace, grant_id, order["id"]))
+                await self.order_event(db, order["id"], "claimed", workspace)
+            return {"workspace": workspace, "credits": order["credits"], "tariff_id": order["tariff_id"]}
 
     async def provider_transition(self, order_id, status, workspace=None):
         """Commit the processor snapshot and durable notice before attempting fulfillment."""
@@ -235,7 +304,7 @@ class Commerce:
             await db.execute("SELECT * FROM token_orders WHERE id = %s", (payment["order_id"],))
             order = await db.fetchone()
             if payment["revision"] > order["payment_revision"]:
-                await self.ledger.workspace_lock(db, order["workspace"])
+                await self.ledger.workspace_lock(db, order["claimed_by"] or order["workspace"])
                 await self.fulfill(db, order, payment)
             await db.execute("UPDATE token_sandbox_notices SET received_at = clock_timestamp() WHERE id = %s",
                              (notice_id,))
@@ -245,7 +314,7 @@ class Commerce:
         status = payment["status"]
         grant_id = order["grant_id"]
         issue = order["issue"]
-        workspace = order["workspace"]
+        workspace = order["claimed_by"] or order["workspace"]
         if order["state"] == "refunded":
             status = "refunded"
         elif status == "refunded":
@@ -261,17 +330,18 @@ class Commerce:
         elif order["state"] in {"expired", "failed"} and status not in {"expired", "failed"}:
             status, issue = "review", "payment_after_close"
         elif status == "paid":
-            if grant_id is None:
+            if grant_id is not None:
+                await self.ledger.grant_state_locked(db, workspace, grant_id, "active")
+            elif order["checkout_type"] == "self":
                 grant_id, _ = await self.ledger.grant_locked(
                     db, workspace, f"order:{order['id']}", order["credits"] * 10,
                 )
-            else:
-                await self.ledger.grant_state_locked(db, workspace, grant_id, "active")
         elif status == "disputed" and grant_id is not None:
             await self.ledger.grant_state_locked(db, workspace, grant_id, "frozen")
         await db.execute("""
             UPDATE token_orders SET state = %s, payment_revision = %s, grant_id = %s, issue = %s WHERE id = %s
         """, (status, payment["revision"], grant_id, issue, order["id"]))
+        await self.order_event(db, order["id"], status, "payment")
 
     async def replay_pending(self):
         async with self.ledger.transaction() as db:
@@ -294,13 +364,18 @@ class Commerce:
         async with self.ledger.transaction() as db:
             await db.execute("UPDATE token_shop SET sales_paused = %s WHERE singleton", (paused,))
 
+    async def set_gifts_enabled(self, enabled):
+        async with self.ledger.transaction() as db:
+            await db.execute("UPDATE token_shop SET gifts_enabled = %s WHERE singleton", (enabled,))
+
     async def funding(self, db):
+        # A paid order without a grant is an unclaimed gift, which is still owed.
         await db.execute("""
             SELECT budget_nanos, spent_nanos, held_nanos,
                    (SELECT COALESCE(SUM(granted_tenths - spent_tenths - held_tenths - reversed_tenths), 0)
                     FROM token_grants WHERE state IN ('active','frozen')) AS unused_grant_tenths,
                    (SELECT COALESCE(SUM(credits::numeric * 10), 0) FROM token_orders
-                    WHERE grant_id IS NULL AND state IN ('open','pending','review','disputed')) AS checkout_tenths
+                    WHERE grant_id IS NULL AND state IN ('open','pending','paid','review','disputed')) AS checkout_tenths
             FROM token_platform WHERE singleton
         """)
         funds = {key: int(value) for key, value in (await db.fetchone()).items()}
@@ -311,7 +386,7 @@ class Commerce:
     async def pilot_report(self):
         async with self.ledger.transaction() as db:
             await db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            await db.execute("SELECT slot_limit, workspace_limit, sales_paused FROM token_shop WHERE singleton")
+            await db.execute("SELECT slot_limit, workspace_limit, sales_paused, gifts_enabled FROM token_shop WHERE singleton")
             controls = await db.fetchone()
             await db.execute("SELECT paused AS generation_paused FROM token_platform WHERE singleton")
             controls.update(await db.fetchone())
@@ -333,8 +408,17 @@ class Commerce:
                 FROM token_requests WHERE state IN ('dispatching','uncertain','released') AND supplier_hold_nanos > 0
             """)
             supplier = await db.fetchone()
+            await db.execute("""
+                SELECT COUNT(*) AS checkouts,
+                       COUNT(*) FILTER (WHERE o.state = 'paid' AND o.grant_id IS NULL) AS ready,
+                       COUNT(o.claimed_by) AS claimed, COUNT(*) FILTER (WHERE g.spent_tenths > 0) AS used,
+                       COUNT(*) FILTER (WHERE o.state = 'refunded') AS refunded,
+                       (SELECT COUNT(*) FROM token_order_events WHERE kind = 'code_revoked') AS codes_revoked
+                FROM token_orders o LEFT JOIN token_grants g ON g.id = o.grant_id WHERE o.checkout_type = 'gift'
+            """)
+            gifts = await db.fetchone()
             return {"controls": controls, "funding": await self.funding(db), "orders": orders,
-                    **outbox, **supplier}
+                    "gifts": gifts, **outbox, **supplier}
 
     async def audit(self):
         async with self.ledger.transaction() as db:
@@ -345,7 +429,8 @@ class Commerce:
                 FROM token_orders o LEFT JOIN token_sandbox_payments p ON o.id = p.order_id
                 LEFT JOIN token_grants g ON o.grant_id = g.id ORDER BY o.created_at DESC LIMIT 100
             """)
-            orders = [public_order(row) | {"workspace": row["workspace"]} for row in await db.fetchall()]
+            orders = [public_order(row) | {"workspace": row["workspace"], "claimed_by": row["claimed_by"]}
+                      for row in await db.fetchall()]
             await db.execute("""
                 WITH checked AS (
                     SELECT o.id AS order_id, CASE
@@ -353,9 +438,9 @@ class Commerce:
                         WHEN o.payment_revision > p.revision THEN 'payment_revision_regressed'
                         WHEN o.payment_revision = p.revision AND o.state <> 'review'
                                 AND o.state <> p.status THEN 'payment_state_mismatch'
-                        WHEN o.state = 'paid' AND o.grant_id IS NULL THEN 'missing_grant'
+                        WHEN o.state = 'paid' AND o.checkout_type = 'self' AND o.grant_id IS NULL THEN 'missing_grant'
                         WHEN g.id IS NOT NULL AND (g.workspace, g.reference, g.granted_tenths)
-                                IS DISTINCT FROM (o.workspace, 'order:' || o.id, o.credits * 10)
+                                IS DISTINCT FROM (COALESCE(o.claimed_by, o.workspace), 'order:' || o.id, o.credits * 10)
                             THEN 'grant_terms_mismatch'
                         WHEN g.id IS NOT NULL AND g.state IS DISTINCT FROM CASE o.state
                                 WHEN 'paid' THEN 'active' WHEN 'refunded' THEN 'revoked'

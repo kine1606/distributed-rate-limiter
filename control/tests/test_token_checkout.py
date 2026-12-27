@@ -1,4 +1,4 @@
-"""Sandbox purchase, fulfillment, refunds and storefront isolation on PostgreSQL."""
+"""Sandbox purchase, gifts, fulfillment, refunds and storefront isolation on PostgreSQL."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -16,7 +16,7 @@ from psycopg.conninfo import make_conninfo
 
 from rltoken.api import create_app
 from rltoken.catalog import Catalog, DEFAULT_CATALOG
-from rltoken.commerce import Commerce
+from rltoken.commerce import CheckoutError, Commerce
 from rltoken.credits import RequestBudget, Usage
 from rltoken.fake_provider import FakeProvider
 from rltoken.keys import WorkspaceKeys
@@ -30,12 +30,15 @@ UI = {"X-Token-UI": "1"}
 SECRET = "checkout-fixture-secret-for-local-tests"
 
 
-class AllowTraffic:
+class Traffic:
+    def __init__(self):
+        self.limited = set()
+
     async def check(self, workspace, request_id):
-        return CheckDecision(200)
+        return CheckDecision(429, "rate_limited", 2) if workspace in self.limited else CheckDecision(200)
 
 
-class CheckoutTest(unittest.IsolatedAsyncioTestCase):
+class ShopCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         asyncio.get_running_loop().slow_callback_duration = 1
         dsn = os.environ.get("TOKEN_API_TEST_LEDGER_DSN")
@@ -59,10 +62,11 @@ class CheckoutTest(unittest.IsolatedAsyncioTestCase):
         self.alice_id, self.alice = self.keys.issue("alice", "signin")
         _, self.bob = self.keys.issue("bob", "signin")
         self.provider = FakeProvider()
+        self.traffic = Traffic()
 
         @asynccontextmanager
         async def gateway():
-            yield PrepaidGateway(self.keys, AllowTraffic(), self.provider, self.ledger, b"a" * 32)
+            yield PrepaidGateway(self.keys, self.traffic, self.provider, self.ledger, b"a" * 32)
 
         self.app = create_app(gateway_context=gateway, checkout_secret=SECRET)
         await self.enterAsyncContext(self.app.router.lifespan_context(self.app))
@@ -77,14 +81,27 @@ class CheckoutTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("HttpOnly", response.headers["set-cookie"])
         return client
 
-    async def buy(self, client, key="cart", version=1, package_id="standard"):
+    async def buy(self, client, key="cart", version=1, package_id="standard", **extra):
         return await client.post("/v1/shop/orders", headers={**UI, "Idempotency-Key": key},
-                                 json={"package_id": package_id, "version": version})
+                                 json={"package_id": package_id, "version": version, **extra})
 
     async def event(self, client, notice):
         body, signature = self.shop.signed_notice(notice)
         return await client.post("/v1/shop/webhook", content=body, headers={"X-Payment-Signature": signature})
 
+    async def move(self, order_id, status):
+        return await self.shop.deliver(await self.shop.provider_transition(order_id, status))
+
+    async def credits(self, workspace):
+        return (await self.ledger.balance(workspace))["wallet_credits_available"]
+
+    async def assert_reconciled(self):
+        self.assertTrue((await self.ledger.audit())["ok"])
+        report = await self.shop.audit()
+        self.assertTrue(report["ok"], report["discrepancies"])
+
+
+class CheckoutTest(ShopCase):
     async def test_buyer_pays_then_issues_key_and_spends(self):
         client = await self.client(self.alice)
         quoted = await self.buy(client)
@@ -320,3 +337,200 @@ class CheckoutTest(unittest.IsolatedAsyncioTestCase):
                 response = await client.post(route, headers=headers, content=too_large)
                 self.assertEqual(response.status_code, 413)
         self.assertEqual((await self.shop.pilot_report())["orders"], {})
+
+
+class GiftTest(ShopCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.shop.set_gifts_enabled(True)
+        self.buyer, self.recipient = await self.client(self.alice), await self.client(self.bob)
+
+    async def gift(self, key="gift"):
+        """A paid gift order and its first claim code."""
+        response = await self.buy(self.buyer, key=key, checkout_type="gift")
+        self.assertEqual(response.status_code, 201, response.text)
+        order_id = response.json()["id"]
+        await self.move(order_id, "paid")
+        return order_id, await self.code(order_id)
+
+    async def code(self, order_id):
+        response = await self.buyer.post(f"/v1/shop/orders/{order_id}/gift-code", headers=UI)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["claim_code"]
+
+    async def claim(self, client, code):
+        return await client.post("/v1/shop/gifts/claim", headers=UI, json={"code": code})
+
+    async def grants(self):
+        async with self.ledger.transaction() as db:
+            await db.execute("SELECT workspace, granted_tenths, state FROM token_grants ORDER BY id")
+            return [tuple(row.values()) for row in await db.fetchall()]
+
+    async def test_gift_is_paid_once_claimed_once_and_spent_privately(self):
+        order = (await self.buy(self.buyer, checkout_type="gift")).json()
+        self.assertEqual((order["gift_status"], order["gift_code_active"]), ("open", False))
+        early = await self.buyer.post(f"/v1/shop/orders/{order['id']}/gift-code", headers=UI)
+        self.assertEqual((early.status_code, early.json()["error"]), (409, "gift_not_ready"))
+        paid = await self.shop.provider_transition(order["id"], "paid")
+        replies = await asyncio.gather(*(self.event(self.buyer, paid) for _ in range(3)))
+        self.assertEqual(sorted(reply.json()["duplicate"] for reply in replies), [False, True, True])
+        view = (await self.buyer.get(f"/v1/shop/orders/{order['id']}")).json()
+        self.assertEqual((view["state"], view["gift_status"]), ("paid", "ready"))
+        self.assertEqual(await self.grants(), [])
+        self.assertEqual((await self.shop.pilot_report())["funding"]["checkout_tenths"], 100_000_000)
+
+        issued = (await self.buyer.post(f"/v1/shop/orders/{order['id']}/gift-code", headers=UI)).json()
+        code = issued["claim_code"]
+        self.assertEqual(issued["claim_path"], f"/shop/claim#{code}")
+        visitor = await self.client()
+        self.assertEqual((await visitor.get(issued["claim_path"])).status_code, 200)
+        self.assertEqual((await self.claim(visitor, code)).status_code, 401)
+        self.assertEqual((await self.recipient.post("/v1/shop/gifts/claim", json={"code": code})).status_code, 403)
+        self.assertEqual(await self.grants(), [])
+
+        claimed = await self.claim(self.recipient, code)
+        self.assertEqual((claimed.status_code, claimed.json()["credits"]), (200, 10_000_000))
+        self.assertEqual((await self.claim(self.recipient, code)).json(), claimed.json())
+        self.assertEqual(await self.grants(), [("bob", 100_000_000, "active")])
+        self.assertEqual((await self.claim(self.buyer, code)).json()["error"], "gift_claimed")
+        key = (await self.recipient.post("/v1/shop/keys", headers=UI)).json()["api_key"]
+        spent = await self.recipient.post("/v1/text", json={"input": "gift call", "max_output_tokens": 32}, headers={
+            "Authorization": f"Bearer {key}", "Idempotency-Key": "gift-call",
+        })
+        self.assertEqual(spent.status_code, 200, spent.text)
+
+        view = (await self.buyer.get(f"/v1/shop/orders/{order['id']}")).json()
+        self.assertEqual(view["gift_status"], "claimed")
+        self.assertNotIn("bob", json.dumps(view))
+        self.assertEqual({view["spent_tenths"], view["held_tenths"], view["reversed_tenths"]}, {None})
+        self.assertEqual((await self.recipient.get(f"/v1/shop/orders/{order['id']}")).status_code, 404)
+        gifts = (await self.shop.pilot_report())["gifts"]
+        self.assertEqual((gifts["checkouts"], gifts["ready"], gifts["claimed"], gifts["used"]), (1, 0, 1, 1))
+        async with self.ledger.transaction() as db:
+            await db.execute("SELECT o::text AS row FROM token_orders o UNION ALL SELECT e::text FROM token_order_events e")
+            self.assertNotIn(code, "".join(row["row"] for row in await db.fetchall()))
+        await self.assert_reconciled()
+
+    async def test_two_recipients_race_for_one_claim(self):
+        _, code = await self.gift()
+        _, carol = self.keys.issue("carol", "signin")
+        replies = await asyncio.gather(self.claim(self.recipient, code), self.claim(await self.client(carol), code))
+        self.assertEqual(sorted(reply.status_code for reply in replies), [200, 409])
+        self.assertEqual(len(await self.grants()), 1)
+        await self.assert_reconciled()
+
+    async def test_claim_uses_the_purchased_terms_after_a_catalog_change(self):
+        _, code = await self.gift()
+        packs = json.loads(DEFAULT_CATALOG.read_text())
+        packs["packs"][0]["published"] = False
+        packs["packs"].append(dict(packs["packs"][0], version=2, credits=7, published=True))
+        await self.shop.publish(Catalog.model_validate_json(json.dumps(packs)))
+        self.assertEqual((await self.claim(self.recipient, code)).json()["credits"], 10_000_000)
+        self.assertEqual(await self.credits("bob"), "10000000.0")
+
+    async def test_reissued_and_revoked_codes_stop_working(self):
+        order_id, first = await self.gift()
+        second = await self.code(order_id)
+        self.assertEqual((await self.claim(self.recipient, first)).json()["error"], "gift_not_found")
+        self.assertIsNone(await self.shop.rotate_gift_code(order_id))
+        self.assertEqual((await self.claim(self.recipient, second)).json()["error"], "gift_not_found")
+        self.assertFalse((await self.buyer.get(f"/v1/shop/orders/{order_id}")).json()["gift_code_active"])
+        other = await self.recipient.post(f"/v1/shop/orders/{order_id}/gift-code", headers=UI)
+        self.assertEqual(other.status_code, 404)
+        self.assertEqual((await self.claim(self.recipient, await self.code(order_id))).status_code, 200)
+        with self.assertRaises(CheckoutError):
+            await self.shop.rotate_gift_code(order_id)
+        async with self.ledger.transaction() as db:
+            await db.execute("SELECT kind, actor FROM token_order_events ORDER BY seq")
+            self.assertEqual([tuple(row.values()) for row in await db.fetchall()], [
+                ("paid", "payment"), ("code_issued", "alice"), ("code_issued", "alice"),
+                ("code_revoked", "operator"), ("code_issued", "alice"), ("claimed", "bob"),
+            ])
+
+    async def test_refund_before_claim_cancels_the_gift(self):
+        order_id, code = await self.gift()
+        # The processor has refunded, but its notice has not arrived yet.
+        notice = await self.shop.provider_transition(order_id, "refunded")
+        self.assertEqual((await self.claim(self.recipient, code)).json()["error"], "gift_unavailable")
+        await self.shop.deliver(notice)
+        self.assertEqual((await self.claim(self.recipient, code)).json()["error"], "gift_unavailable")
+        self.assertEqual(await self.grants(), [])
+        self.assertEqual((await self.shop.pilot_report())["funding"]["checkout_tenths"], 0)
+        await self.assert_reconciled()
+
+    async def test_refund_racing_a_claim_ends_refunded_without_spendable_credits(self):
+        order_id, code = await self.gift()
+        claim, _ = await asyncio.gather(self.claim(self.recipient, code), self.move(order_id, "refunded"))
+        self.assertIn(claim.status_code, (200, 409))
+        view = (await self.buyer.get(f"/v1/shop/orders/{order_id}")).json()
+        self.assertEqual(view["gift_status"], "refunded")
+        self.assertEqual(await self.credits("bob"), "0.0")
+        await self.assert_reconciled()
+
+    async def test_refund_after_partial_use_reverses_only_the_recipients_unspent_credits(self):
+        order_id, code = await self.gift()
+        await self.claim(self.recipient, code)
+        await self.ledger.grant("bob", "own", 50)
+        operation = (await self.ledger.claim("bob", "held", b"fixture", uuid4().hex)).row
+        await self.ledger.reserve(operation, RequestBudget(input_tokens=1000, max_output_tokens=200),
+                                  model="local-fake", settings_version="mock-v1")
+        self.assertTrue((await self.ledger.dispatch(operation)).won)
+        await self.move(order_id, "refunded")
+        await self.ledger.finish(operation, usage=Usage(input_tokens=1000, cached_input_tokens=0, output_tokens=25))
+        self.assertEqual(await self.credits("bob"), "5.0")
+        row = (await self.shop.audit())["orders"][0]
+        self.assertEqual((row["claimed_by"], row["spent_tenths"], row["held_tenths"], row["reversed_tenths"]),
+                         ("bob", 11_250, 0, 100_000_000 - 11_250))
+        await self.assert_reconciled()
+
+    async def test_dispute_holds_the_gift_before_and_after_the_claim(self):
+        order_id, code = await self.gift()
+        await self.move(order_id, "disputed")
+        self.assertEqual((await self.claim(self.recipient, code)).json()["error"], "gift_unavailable")
+        await self.move(order_id, "paid")
+        self.assertEqual((await self.claim(self.recipient, code)).status_code, 200)
+        await self.move(order_id, "disputed")
+        self.assertEqual(await self.credits("bob"), "0.0")
+        await self.assert_reconciled()
+        await self.move(order_id, "paid")
+        self.assertEqual(await self.credits("bob"), "10000000.0")
+        await self.assert_reconciled()
+
+    async def test_gift_sales_switch_and_limits_are_separate_from_self_use(self):
+        _, code = await self.gift()
+        self.assertEqual((await self.buy(self.buyer, key="gift")).json()["error"], "idempotency_conflict")
+        again = await self.buy(self.buyer, key="second-gift", checkout_type="gift")
+        self.assertEqual(again.json()["error"], "pack_purchase_limit")
+        self.assertEqual((await self.buy(self.buyer, key="own")).status_code, 201)
+        await self.shop.set_gifts_enabled(False)
+        self.assertFalse((await self.buyer.get("/v1/pricing")).json()["gifts_enabled"])
+        closed = await self.buy(self.recipient, checkout_type="gift")
+        self.assertEqual((closed.status_code, closed.json()["error"]), (503, "gifts_unavailable"))
+        self.assertEqual((await self.claim(self.recipient, code)).status_code, 200)
+
+    async def test_unclaimed_gifts_count_against_the_pilot_funding(self):
+        await self.ledger.configure_platform(budget=1_000_000_000)
+        _, code = await self.gift()
+        for _ in ("ready", "claimed"):
+            blocked = await self.buy(self.buyer, key="own")
+            self.assertEqual(blocked.json()["error"], "pilot_funding_unavailable")
+            await self.claim(self.recipient, code)
+
+    async def test_claim_attempts_are_rate_limited_and_bad_codes_grant_nothing(self):
+        _, code = await self.gift()
+        for bad in ("", "gift_", code[:-1], "gift_" + "A" * 43):
+            self.assertEqual((await self.claim(self.recipient, bad)).status_code, 404)
+        self.traffic.limited.add("_claim:bob")
+        limited = await self.claim(self.recipient, code)
+        self.assertEqual((limited.status_code, limited.headers["Retry-After"]), (429, "2"))
+        self.assertEqual(await self.grants(), [])
+
+    async def test_migration_can_run_again_on_a_ledger_with_gifts(self):
+        await self.gift()
+        async def constraints():
+            async with self.ledger.transaction() as db:
+                await db.execute("SELECT conname FROM pg_constraint WHERE conrelid = 'token_orders'::regclass ORDER BY 1")
+                return [row["conname"] for row in await db.fetchall()]
+        before = await constraints()
+        await self.ledger.migrate()
+        self.assertEqual(await constraints(), before)

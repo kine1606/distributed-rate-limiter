@@ -136,6 +136,7 @@ def create_app(
     @app.get("/v1/pricing")
     async def pricing():
         commerce = app.state.commerce
+        offers = await commerce.offers() if commerce else {"gifts_enabled": False, "packs": catalog.public()}
         return {
             "model": MODEL_ID,
             "tariff_id": TARIFF_ID,
@@ -147,7 +148,7 @@ def create_app(
             "max_input_tokens": MAX_INPUT_TOKENS,
             "min_output_tokens": MIN_OUTPUT_TOKENS,
             "max_output_tokens": MAX_OUTPUT_TOKENS,
-            "packs": await commerce.published() if commerce else catalog.public(),
+            **offers,
         }
 
     @app.post("/sandbox/v1/admission")

@@ -1,6 +1,6 @@
 # Prepaid AI API sprint plan
 
-**Current stage.** Sprint 4 has a [staging stack and pilot runbook](TOKEN_API_PILOT_RUNBOOK.md) for the local gateway, prepaid ledger and sandbox storefront. The deployed purchase flow uses a payment simulator and test credits. External processor sandbox verification, bounded live provider validation, the launch market and commercial approvals remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) and [Sprint 0 specification](TOKEN_API_SPRINT_0.md).
+**Current stage.** Sprint 5 adds gift packs to the sandbox storefront, on top of the Sprint 4 [staging stack and pilot runbook](TOKEN_API_PILOT_RUNBOOK.md). Every purchase flow uses a payment simulator and test credits, and gift checkout is off by default. External processor sandbox verification, bounded live provider validation, the launch market, commercial approvals and evidence of gift demand remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) and [Sprint 0 specification](TOKEN_API_SPRINT_0.md).
 
 ## Schedule and release stages
 
@@ -160,6 +160,24 @@ The recovery rehearsal tests payment reconciliation after a database snapshot. [
 | Claim link is reissued or the buyer views gift status | Old code is invalid. Buyer sees claim state and their own receipt. |
 
 **Exit evidence.** Reconcile one sandbox gift payment through a recipient API request, then demonstrate the two claim races and refund paths. Record gift-specific approval, demand and budget before turning on the live option.
+
+**Implementation.** A paid gift order is itself the claimable entitlement, so a duplicate payment
+event cannot create a second one. The buyer creates and replaces the claim link, and the ledger keeps
+only its digest. A claim, a refund and a dispute take the same lock, and the claim sets the recipient
+and the credit grant in one transaction. The buyer's order view leaves out the recipient and their usage.
+Gift checkout has its own operator switch. Self-use and gift purchases have separate workspace limits
+and share the five pilot slots, and unclaimed gifts count against the supplier funding.
+[Sell and claim a gift](../control/README.md#sell-and-claim-a-gift) · [Gift tests](../control/tests/test_token_checkout.py)
+
+**Verified locally on December 27, 2026.** The HTTPS staging rehearsal sold one gift, cancelled its
+first link, claimed the replacement and charged the recipient's first request, with clean ledger and
+checkout audits before and after a backup restore. The PostgreSQL tests cover the two-recipient race, a
+refund racing a claim, refunds and disputes on both sides of the claim, reissued codes and a catalog
+change. Removing each safeguard in turn made the matching test fail. Chrome completed the purchase and,
+at 390 pixels, the claim. The claim code did not appear in a request URL or in the server logs.
+
+**Still open.** Provider, processor and local approval for gifts, the interview evidence of demand, and
+the gift budget. Keep `disable-gifts` in force for live sales until they are recorded.
 
 ## Sprint 6 — test the repeat-purchase bonus
 

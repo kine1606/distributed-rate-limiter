@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
@@ -33,6 +34,11 @@ class Signin(Input):
 class Quote(Input):
     package_id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
     version: Annotated[int, Field(gt=0, le=MAX_CREDIT_TENTHS)]
+    checkout_type: Literal["self", "gift"] = "self"
+
+
+class Claim(Input):
+    code: Annotated[str, Field(max_length=64)]
 
 
 class Payment(Input):
@@ -72,6 +78,7 @@ async def find_order(request, order_id):
 
 
 @router.get("/shop", include_in_schema=False)
+@router.get("/shop/claim", include_in_schema=False)
 @router.get("/sandbox/checkout/{order_id}", include_in_schema=False)
 async def storefront(request: Request, order_id: str | None = None):
     shop(request)
@@ -129,13 +136,36 @@ async def quote(request: Request):
     if len(keys) != 1 or not IDEMPOTENCY_KEY.fullmatch(keys[0]):
         raise CheckoutError(400, "invalid_idempotency_key")
     body = await read_json_request(request, Quote, MAX_SHOP_BODY_BYTES)
-    order, created = await shop(request).checkout(workspace, keys[0], body.package_id, body.version)
+    order, created = await shop(request).checkout(
+        workspace, keys[0], body.package_id, body.version, body.checkout_type,
+    )
     return reply(public_order(order), 201 if created else 200)
 
 
 @router.get("/v1/shop/orders/{order_id}")
 async def order(request: Request, order_id: str):
     return reply(await find_order(request, order_id))
+
+
+@router.post("/v1/shop/orders/{order_id}/gift-code")
+async def issue_gift_code(request: Request, order_id: str):
+    require_ui(request)
+    code = await shop(request).rotate_gift_code(order_id, await account(request))
+    # The browser never sends a URL fragment, so opening the link keeps the code out of server logs.
+    return reply({"claim_code": code, "claim_path": f"/shop/claim#{code}"}, 201)
+
+
+@router.post("/v1/shop/gifts/claim", openapi_extra=json_body(Claim))
+async def claim_gift(request: Request):
+    require_ui(request)
+    workspace = await account(request)
+    body = await read_json_request(request, Claim, MAX_SHOP_BODY_BYTES)
+    # Workspace IDs start with a letter or digit, so this bucket is separate from inference traffic.
+    decision = await request.app.state.gateway.limiter.check(f"_claim:{workspace}", uuid4().hex)
+    if decision.status != 200:
+        wait = {"Retry-After": str(decision.retry_after)} if decision.retry_after else None
+        return reply({"error": decision.error}, decision.status, wait)
+    return reply(await shop(request).claim_gift(workspace, body.code))
 
 
 @router.post("/sandbox/checkout/{order_id}/pay", openapi_extra=json_body(Payment))

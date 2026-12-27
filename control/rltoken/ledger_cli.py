@@ -43,6 +43,10 @@ def main():
     sub.add_parser("audit-checkouts")
     sub.add_parser("pause-sales")
     sub.add_parser("resume-sales")
+    sub.add_parser("enable-gifts")
+    sub.add_parser("disable-gifts")
+    revoke = sub.add_parser("revoke-gift-code")
+    revoke.add_argument("order_id")
     sub.add_parser("pilot-report")
     args = parser.parse_args()
     dsn = os.environ.get("TOKEN_API_LEDGER_DSN")
@@ -54,7 +58,8 @@ def main():
     async def run():
         ledger = Ledger(dsn)
         if args.command in {"publish-catalog", "simulate-payment", "replay-checkouts", "audit-checkouts",
-                            "pause-sales", "resume-sales", "pilot-report"}:
+                            "pause-sales", "resume-sales", "enable-gifts", "disable-gifts", "revoke-gift-code",
+                            "pilot-report"}:
             commerce = Commerce(ledger, os.environ.get("TOKEN_API_CHECKOUT_SECRET", ""))
         match args.command:
             case "init":
@@ -85,6 +90,10 @@ def main():
                 return await commerce.audit()
             case "pause-sales" | "resume-sales":
                 await commerce.set_sales_pause(args.command == "pause-sales")
+            case "enable-gifts" | "disable-gifts":
+                await commerce.set_gifts_enabled(args.command == "enable-gifts")
+            case "revoke-gift-code":
+                await commerce.rotate_gift_code(args.order_id)
             case "pilot-report":
                 return await commerce.pilot_report()
         return {"ok": True}

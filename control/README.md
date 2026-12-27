@@ -183,7 +183,8 @@ session for checkout and key management.
 To change an offer, copy `rltoken/packs.json`, keep the old version unpublished and publish a
 new version with the new terms. Run `rltoken.ledger_cli publish-catalog <path>`. The storefront
 and pricing API read the same published rows. An open checkout retains its original amount,
-currency, credits and tariff. Slots are limited to five for the pilot and one per workspace.
+currency, credits and tariff. Slots are limited to five for the pilot, with one self-use pack and
+one gift per workspace.
 An expired unpaid session frees its slot. A delayed payment holds its slot until resolved.
 
 | Scenario | Sandbox operator command |
@@ -197,6 +198,28 @@ Fulfillment verifies signed notices, loads the simulator’s stored payment stat
 terms, and creates the grant and paid order in one transaction. Refunds reverse unused credits.
 Disputes freeze new use of the affected grant. Credits already reserved can settle, and the
 unused portion of a refunded hold is reversed when the hold closes.
+
+#### Sell and claim a gift
+
+Gift checkout is off until the operator runs `python -m rltoken.ledger_cli enable-gifts`. The pack then
+shows **Buy as a gift**. After payment the buyer opens the order and selects **Create claim link**. The
+link is shown once and the ledger stores only its digest. The recipient opens it, signs in to their own
+workspace and claims the credits. Opening the link never claims the gift. The code sits after the `#` in
+the link, so the browser does not send it to the server and it stays out of access logs.
+
+| Situation | What happens |
+| --- | --- |
+| Buyer loses the link or sent it to the wrong person | **Replace claim link** on the order issues a new code and the old one stops working |
+| Support has to stop an unclaimed link | `python -m rltoken.ledger_cli revoke-gift-code <order-id>`. The buyer can then create a new one. |
+| Refund or dispute before the claim | The gift can no longer be claimed. Winning the dispute makes the same link work again. |
+| Refund or dispute after the claim | The recipient's unspent credits are reversed or frozen. Credits already used stay charged. |
+| `disable-gifts` | Stops new gift checkout. Paid gifts can still be claimed. |
+
+The buyer sees `ready`, `claimed`, `disputed` or `refunded` and never the recipient's workspace or usage.
+Unclaimed gifts use a pilot slot and count against the supplier funding until they are claimed or
+refunded. `token_order_events` records each payment change, code issue, revocation and claim, and
+`pilot-report` counts gifts sold, ready, claimed, used and refunded. Claim attempts are rate limited
+per workspace with the server's traffic rule.
 
 This is the local payment emulator. A selected processor’s hosted test checkout and webhook
 credentials are needed for the external sandbox verification.

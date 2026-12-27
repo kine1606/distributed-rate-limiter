@@ -2,6 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const checkoutId = /^\/sandbox\/checkout\/([a-f0-9]{32})$/.exec(location.pathname)?.[1];
+const claiming = location.pathname === "/shop/claim";
 const money = (order) => {
   const formatter = new Intl.NumberFormat(undefined, { style: "currency", currency: order.currency });
   return formatter.format(order.amount_minor / 10 ** formatter.resolvedOptions().maximumFractionDigits);
@@ -21,6 +22,12 @@ const messages = {
   sales_paused: "New checkout is temporarily paused.",
   pilot_funding_unavailable: "There is no capacity for another pack right now.",
   checkout_unavailable: "Checkout is temporarily unavailable. Try again.",
+  gifts_unavailable: "Gift packs are not on sale right now.",
+  gift_not_ready: "This gift can no longer get a new claim link.",
+  gift_not_found: "That claim code was not accepted. Ask the sender for a new link.",
+  gift_claimed: "This gift has already been claimed.",
+  gift_unavailable: "This gift cannot be claimed right now. Contact the sender.",
+  rate_limited: "Too many attempts. Wait a moment and try again.",
 };
 
 function element(tag, text, className) {
@@ -46,6 +53,7 @@ async function api(path, method = "GET", body = null, key = null) {
   if (!response.ok) {
     const error = new Error(messages[data.error] || data.error || "Request failed.");
     error.code = data.error;
+    if (error.code === "signin_required") showSignin();
     throw error;
   }
   return data;
@@ -63,6 +71,13 @@ function action(button, callback) {
       button.disabled = false;
     }
   });
+}
+
+function showSignin() {
+  clearTimeout(poll);
+  signedIn = false;
+  for (const id of ["dashboard", "checkout", "claim", "signout"]) byId(id).hidden = true;
+  byId("signin").hidden = false;
 }
 
 function rows(id, items, view, empty) {
@@ -89,27 +104,32 @@ async function renderDashboard(workspace) {
   byId("rates").textContent = `${rates.uncached_input} credit per input token, ${rates.cached_input} when cached, ${rates.output} per output token.`;
   rows("packs", pricing.packs, (pack) => {
     const card = element("article", undefined, "card pack");
-    const button = element("button", "Open checkout", "primary");
-    const quote = `${pack.package_id}/${pack.version}`;
     card.append(element("h3", pack.package_id), element("strong", money(pack)),
-      element("span", `${numbers.format(pack.credits)} credits`), button);
-    action(button, async () => {
-      if (!quotes.has(quote)) quotes.set(quote, crypto.randomUUID());
-      try {
-        const order = await api("/v1/shop/orders", "POST",
-          { package_id: pack.package_id, version: pack.version }, quotes.get(quote));
-        location.assign(order.checkout_url);
-      } catch (error) {
-        if (error.code === "offer_changed") await renderDashboard(workspace);
-        throw error;
-      }
-    });
+      element("span", `${numbers.format(pack.credits)} credits`));
+    const buy = (label, type, className) => {
+      const button = element("button", label, className);
+      const quote = `${type}/${pack.package_id}/${pack.version}`;
+      action(button, async () => {
+        if (!quotes.has(quote)) quotes.set(quote, crypto.randomUUID());
+        try {
+          const order = await api("/v1/shop/orders", "POST",
+            { package_id: pack.package_id, version: pack.version, checkout_type: type }, quotes.get(quote));
+          location.assign(order.checkout_url);
+        } catch (error) {
+          if (error.code === "offer_changed") await renderDashboard(workspace);
+          throw error;
+        }
+      });
+      card.append(button);
+    };
+    buy("Buy for myself", "self", "primary");
+    if (pricing.gifts_enabled) buy("Buy as a gift", "gift");
     return card;
   }, "No packs are published.");
   rows("orders", orders.orders, (order) => {
     const link = element("a", `${money(order)} · ${numbers.format(order.credits)} credits`);
     link.href = order.checkout_url;
-    return row(link, element("small", order.state));
+    return row(link, element("small", order.gift_status ? `gift · ${order.gift_status}` : order.state));
   }, "No orders yet.");
   rows("keys", keys.keys, (key) => {
     const label = element("code", key.key_id.slice(0, 12));
@@ -130,9 +150,23 @@ async function renderDashboard(workspace) {
 
 async function renderCheckout() {
   const order = await api(`/v1/shop/orders/${checkoutId}`);
+  const gift = order.checkout_type === "gift";
   byId("summary").textContent = `${numbers.format(order.credits)} credits · ${money(order)} · version ${order.version}`;
-  byId("order-state").textContent = order.state === "paid"
-    ? "Payment confirmed. Credits are available." : order.state;
+  byId("order-state").textContent = {
+    paid: "Payment confirmed. Credits are available.",
+    ready: "Payment confirmed. The gift is ready to claim.",
+    claimed: "The recipient has claimed this gift.",
+  }[order.gift_status || order.state] || order.state;
+  if (gift && byId("gift").hidden) {
+    const pricing = await api("/v1/pricing");
+    byId("gift-model").textContent = `${numbers.format(order.credits)} credits for text requests to ${pricing.model} on this service.`;
+  }
+  byId("gift").hidden = !gift;
+  byId("gift-delivery").hidden = order.gift_status !== "ready";
+  byId("gift-link").textContent = order.gift_code_active ? "Replace claim link" : "Create claim link";
+  byId("gift-hint").textContent = order.gift_code_active
+    ? "A claim link is active. Replacing it stops the old link from working." : "";
+  if (order.gift_status !== "ready") clearGift();
   byId("payment-options").hidden = order.state !== "open" || order.provider_status !== "open";
   byId("checkout").hidden = false;
   clearTimeout(poll);
@@ -147,11 +181,27 @@ function clearKey() {
   byId("key-created").hidden = true;
 }
 
+function clearGift() {
+  byId("gift-url").value = "";
+  byId("gift-created").hidden = true;
+}
+
+function readClaimLink() {
+  // Keep the code out of the address bar and history. The server never receives the fragment.
+  if (!claiming || !location.hash) return;
+  byId("claim-code").value = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname);
+}
+
 async function showWorkspace(workspace) {
   signedIn = true;
   byId("signin").hidden = true;
   byId("signout").hidden = false;
-  if (checkoutId) await renderCheckout();
+  if (claiming) {
+    byId("claim-target").textContent =
+      `The credits will be added to workspace ${workspace}. A gift can be claimed once and cannot be moved afterwards.`;
+    byId("claim").hidden = false;
+  } else if (checkoutId) await renderCheckout();
   else await renderDashboard(workspace);
 }
 
@@ -169,6 +219,29 @@ byId("signin-form").addEventListener("submit", async (event) => {
   }
 });
 
+byId("claim-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  notify("");
+  try {
+    const gift = await api("/v1/shop/gifts/claim", "POST", { code: byId("claim-code").value.trim() });
+    byId("claim-form").hidden = true;
+    byId("claim-code").value = "";
+    byId("claim-target").textContent = `${numbers.format(gift.credits)} credits are now in workspace ${gift.workspace}.`;
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+action(byId("gift-link"), async () => {
+  const gift = await api(`/v1/shop/orders/${checkoutId}/gift-code`, "POST");
+  byId("gift-url").value = location.origin + gift.claim_path;
+  byId("gift-created").hidden = false;
+  await renderCheckout();
+});
 action(byId("signout"), async () => {
   await api("/v1/shop/session", "DELETE");
   location.assign("/shop");
@@ -193,7 +266,8 @@ for (const button of document.querySelectorAll("[data-outcome]")) {
     await renderCheckout();
   });
 }
+readClaimLink();
+window.addEventListener("hashchange", readClaimLink);
 api("/v1/shop/session").then((user) => showWorkspace(user.workspace)).catch((error) => {
-  if (error.code === "signin_required") byId("signin").hidden = false;
-  else notify(error.message);
+  if (error.code !== "signin_required") notify(error.message);
 });

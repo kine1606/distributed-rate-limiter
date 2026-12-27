@@ -62,15 +62,19 @@ control/.venv/bin/python scripts/token_pilot_rehearsal.py --project token-pilot 
 | Pause or resume new checkout | `python -m rltoken.ledger_cli pause-sales` or `resume-sales` |
 | Pause or resume new generation | `python -m rltoken.ledger_cli pause` or `resume` |
 | Inspect capacity, sales state, queued notices and unresolved supplier requests | `python -m rltoken.ledger_cli pilot-report` |
+| Start or stop selling gifts | `python -m rltoken.ledger_cli enable-gifts` or `disable-gifts`. Gifts are off by default. |
+| Cancel an unclaimed gift link | `python -m rltoken.ledger_cli revoke-gift-code <order-id>` |
 | Match ledger projections and open supplier holds | `python -m rltoken.ledger_cli audit` |
 | Match payment state, saved offers and credit grants | `python -m rltoken.ledger_cli audit-checkouts` |
+| Find a notice or request that cannot be processed | Look for `could not be applied` or `could not be recovered` in the gateway log. It stays queued and does not hold up the others. |
 | Recover or replay outstanding work | `python -m rltoken.ledger_cli recover` and `replay-checkouts` |
 
 Use `pilot exec -T gateway` before these commands. A sales pause allows retries to retrieve
 existing orders, and prior checkouts can still settle. A generation pause blocks new dispatch
 while the API continues to serve receipts and reconcile prior work. The default pilot caps are
-five sale slots, one initial sale per workspace and a $20 supplier budget. The admission check
-includes settled supplier cost, supplier holds, unspent grants, and pending and open orders.
+five sale slots, one self-use sale and one gift per workspace, and a $20 supplier budget. The
+admission check includes settled supplier cost, supplier holds, unspent grants, unclaimed gifts, and
+pending and open orders.
 Changing the budget after a checkout opens does not change its agreed terms.
 
 `/livez` checks the gateway process. `/readyz` checks PostgreSQL and the limiter’s strict Redis
@@ -108,6 +112,23 @@ test project before inviting buyers.
 All 93 control-plane tests passed with the disposable PostgreSQL and Redis services available.
 The supplier adapter coverage uses offline fixtures. Provider billing, the external hosted payment
 test and the launch-market decisions remain open.
+
+### Review of Sprints 1–4 on December 27, 2026
+
+A review before the gift work found and fixed these faults. Each has a regression test.
+
+| Sprint | Fault | Now |
+| --- | --- | --- |
+| 2 | One request with inconsistent totals stopped recovery of expired requests for every workspace | It is logged and stays due, and the rest recover |
+| 2 | A brief PostgreSQL lock timeout after generation discarded confirmed usage and left the supplier hold open | The settlement is retried |
+| 2 | The Responses adapter treated provider rejections such as `429` as uncertain and held the credits for 24 hours | Definite rejections release the holds at once |
+| 3 | One payment notice that could not be applied stopped replay for every order, and could stop the gateway from starting | It is logged and stays queued, and the rest are delivered |
+| 3 | A late capture that was disputed first skipped the review and granted credits when the dispute was won | The order stays in review |
+| 3 | An expired session left the storefront without a sign-in form | The form returns |
+
+The 110 control-plane tests and the staging rehearsal passed after these changes and the gift work.
+Rate-limited requests still write a ledger row before the limiter refuses them. Add retention or a check
+ahead of the ledger before opening signup beyond invited workspaces.
 
 ## Backup and reopen
 

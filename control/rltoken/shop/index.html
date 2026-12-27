@@ -39,6 +39,7 @@
         <h2>Credit packs</h2>
         <p id="rates"></p>
         <div id="packs" class="packs"></div>
+        <p>Received a gift? <a href="/shop/claim">Claim it</a>.</p>
       </section>
       <div class="details section">
         <section class="card">
@@ -61,11 +62,38 @@
         <div id="usage" class="rows"></div>
       </section>
     </section>
+    <section id="claim" class="auth card" hidden>
+      <a href="/shop">Back to workspace</a>
+      <h1>Claim a gift</h1>
+      <p id="claim-target"></p>
+      <form id="claim-form">
+        <label for="claim-code">Claim code</label>
+        <input id="claim-code" maxlength="64" required autocomplete="off" spellcheck="false">
+        <button class="primary" type="submit">Claim into this workspace</button>
+      </form>
+    </section>
     <section id="checkout" class="checkout card" hidden>
       <a href="/shop">Back to workspace</a>
       <h1>Sandbox checkout</h1>
       <p id="summary"></p>
       <div id="order-state" class="state"></div>
+      <div id="gift" hidden>
+        <h2>Gift terms</h2>
+        <ul>
+          <li id="gift-model"></li>
+          <li>The gift can be claimed once. Anyone who has the link can claim it, so send it only to the recipient.</li>
+          <li>The credits go to the workspace that claims them. You see when it is claimed. The recipient's usage stays private.</li>
+          <li>A refund before the claim cancels the link. A refund after the claim removes the unused credits from the recipient's workspace.</li>
+        </ul>
+        <div id="gift-delivery" hidden>
+          <p id="gift-hint"></p>
+          <button class="primary" id="gift-link"></button>
+        </div>
+        <div id="gift-created" hidden>
+          <label for="gift-url">Copy this claim link now. It is shown once.</label>
+          <input id="gift-url" readonly>
+        </div>
+      </div>
       <div id="payment-options" class="checkout-actions" hidden>
         <button class="primary" data-outcome="paid">Simulate payment</button>
         <button data-outcome="pending">Simulate delayed payment</button>
