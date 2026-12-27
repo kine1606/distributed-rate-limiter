@@ -72,8 +72,9 @@ enum Reason {
   REASON_SUSPENDED = 5;        // denied: account suspended; waiting does not help. HTTP 403. Week 4.
   REASON_UNAVAILABLE = 6;      // denied: Redis unreachable and the rule fails closed. Not the
                                // caller's fault. HTTP 503.
-  REASON_UNVERIFIED = 7;       // allowed: Redis unreachable and the rule fails open. Not counted,
-                               // so not billed.
+  REASON_UNVERIFIED = 7;       // allowed: Redis did not answer in time and the rule fails open. Not
+                               // counted, so not billed, unless Redis got the call and only its
+                               // reply was late.
 }
 
 // Small on purpose (encoded once per check): no strings, only fixed-meaning numbers.

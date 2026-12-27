@@ -484,7 +484,9 @@ settings (jemalloc, LTO, a larger glibc thread cache) were measured within noise
   counts low. The usage events are the durable record for billing. The loss was not measured.
 - **Paid plans fail open.** While Redis cannot answer a paid plan's call, the call is allowed as
   `UNVERIFIED` and not counted. One benchmark run saw such answers during an unexplained stall
-  (`docs/thesis/evidence/matrix_2026-10-24.md`).
+  (`docs/thesis/evidence/matrix_2026-10-24.md`). If the script had reached Redis and only its reply missed the
+  50 ms deadline, the call is counted all the same: right for a call that was served; one refused by a
+  fail-closed plan needs its request id to be sent again without being counted twice.
 - **Burst checks are not deduplicated.** A retry takes another burst token; only the quota uses
   request ids.
 - **A flood spread over many instances costs Redis more.** Each instance keeps its own copy of a denied

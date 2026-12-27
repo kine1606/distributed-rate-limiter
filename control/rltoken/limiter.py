@@ -85,5 +85,6 @@ class LimiterClient:
 async def open_limiter(
     target: str, rule: str, timeout: float, check_key: str | None, readiness_rule: str | None = None,
 ) -> AsyncIterator[LimiterClient]:
-    async with grpc.aio.insecure_channel(target) as channel:
+    # gRPC waits longer after each failed connection, up to 2 minutes: capped, so a limiter that is back is used at once
+    async with grpc.aio.insecure_channel(target, options=(("grpc.max_reconnect_backoff_ms", 1000),)) as channel:
         yield LimiterClient(channel, rule, timeout, check_key, readiness_rule)

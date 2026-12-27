@@ -108,7 +108,9 @@ def main():
     ap.add_argument("--limiter", default="127.0.0.1:50051")
     args = ap.parse_args()
 
-    channel = grpc.insecure_channel(args.limiter)  # one channel for the whole process
+    # One channel for the whole process. gRPC waits longer after each failed connection, up to 2 minutes:
+    # capped, so a limiter that is back is used at once.
+    channel = grpc.insecure_channel(args.limiter, options=(("grpc.max_reconnect_backoff_ms", 1000),))
     Gateway.limiter = pb_grpc.RateLimiterStub(channel)
 
     host, port = args.listen.rsplit(":", 1)

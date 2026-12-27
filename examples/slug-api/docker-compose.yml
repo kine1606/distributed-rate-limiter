@@ -1,0 +1,61 @@
+# The slug API with our product under it. Start it with ./start.sh, which makes the keys.
+#   http://127.0.0.1:8095/docs     the slug API, what its users see
+#   http://127.0.0.1:8096/portal   our product's portal, what the slug API's owner sees
+name: slug-api
+
+x-python: &python
+  image: slug-api-python:local  # the management API's image; the slug API borrows it for its Python packages
+  build: {context: ../.., dockerfile: docker/Dockerfile.token-gateway}
+  healthcheck:
+    test: [CMD, python, -c, "import os, urllib.request as u; u.urlopen('http://127.0.0.1:8000/openapi.json', timeout=2)"]
+    interval: 2s
+    timeout: 3s
+    retries: 20
+
+services:
+  redis:  # one node, as a cluster: the limiter speaks Redis Cluster only
+    image: redis:7
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec docker-entrypoint.sh redis-server --cluster-enabled yes --cluster-config-file nodes.conf \
+          --cluster-announce-ip "$$(hostname -i)" --appendonly yes
+    volumes: ["redis:/data"]
+    healthcheck:
+      test: [CMD-SHELL, "redis-cli cluster info | grep -q cluster_state:ok || { redis-cli cluster addslotsrange 0 16383; exit 1; }"]
+      interval: 1s
+      retries: 30
+
+  limiter:
+    image: slug-api-limiter:local
+    build: {context: ../.., dockerfile: docker/Dockerfile}
+    command: ["0.0.0.0:50051", "/etc/ratelimiter/rules.yaml", "redis:6379", "/usr/share/ratelimiter/lua", "leased"]
+    environment: {RL_TENANCY: merchants}
+    depends_on:
+      redis: {condition: service_healthy}
+
+  manage:
+    <<: *python
+    command: [uvicorn, "rlcontrol.api:app", --host, 0.0.0.0, --port, "8000"]
+    environment: {RL_ADMIN_TOKEN: "${RL_ADMIN_TOKEN:-}", RL_REDIS: "redis:6379"}
+    ports: ["127.0.0.1:8096:8000"]
+    depends_on:
+      redis: {condition: service_healthy}
+
+  slug:
+    <<: *python
+    command: [uvicorn, "app:app", --app-dir, /slug, --host, 0.0.0.0, --port, "8000"]
+    environment:
+      RL_LIMITER: limiter:50051
+      RL_CHECK_KEY: "${RL_CHECK_KEY:-}"
+      RL_MANAGE: http://manage:8000
+      RL_MANAGEMENT_KEY: "${RL_MANAGEMENT_KEY:-}"
+      RL_PROTO_DIR: /app/proto
+      SLUG_DB: /var/lib/token-api/slug.db
+    volumes: ["./app.py:/slug/app.py:ro", "users:/var/lib/token-api"]
+    ports: ["127.0.0.1:8095:8000"]
+
+volumes:
+  redis: {}
+  users: {}

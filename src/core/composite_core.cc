@@ -13,7 +13,7 @@ namespace {
 bool RedisDown(const CheckResult& r) { return r.reason == Reason::kUnavailable || r.reason == Reason::kUnverified; }
 
 // The customer's plan decides instead (Week 5): paid plans fail open, admitting the call as
-// unverified (not counted, not billed); Free and unknown customers fail closed.
+// unverified (counted only if just the reply was late); Free and unknown customers fail closed.
 CheckResult PlanDown(const Plan& plan) {
   CheckResult r;
   r.allowed = plan.failure == FailurePolicy::kFailOpen;
