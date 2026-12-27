@@ -29,7 +29,7 @@ If approval for the operator-funded gateway is unavailable, test selling spend c
 
 Use **service credits** as the product unit. Credits are usable on this service, and redeemed balances stay in their workspace. A gift is a one-time claim to a pack. Show the cost of input and output at checkout, on the pricing endpoint, and on each request receipt so buyers can tell how far the pack goes.
 
-Proposed pilot model `gpt-6-luna`, subject to availability in our project and usefulness on actual customer workloads. Its Standard short-context rates as checked are **$0.10 per million uncached input tokens**, **$0.01 per million cached input tokens**, and **$0.50 per million output tokens**. Define the credit against the uncached input rate. Keep the pilot text-only on the Standard tier, with a proposed maximum of 8,192 input tokens and 1,024 output tokens per request. The gateway constructs the upstream request and excludes premium service tiers, tools, files, extended cache writes and other separately chargeable features. [GPT-6 Luna model and rates](https://developers.openai.com/api/docs/models/gpt-6-luna) · [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
+Proposed pilot model `gpt-6-luna`, subject to availability in our project and usefulness on actual customer workloads. Its Standard short-context rates as checked are **$0.10 per million uncached input tokens**, **$0.01 per million cached input tokens**, and **$0.50 per million output tokens**. Define the credit against the uncached input rate. Keep the pilot text-only on the Standard tier, with a proposed maximum of 8,192 input tokens and 1,024 output tokens per request. The gateway constructs the upstream request and excludes premium service tiers, tools, files and other separately chargeable features. Set explicit-only prompt caching with zero breakpoints to avoid Luna’s default cache writes and verify it in a test project before paid use. [GPT-6 Luna model and rates](https://developers.openai.com/api/docs/models/gpt-6-luna) · [OpenAI API pricing](https://developers.openai.com/api/docs/pricing) · [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 | Provider usage | Debit at the pilot rate |
 | --- | ---: |
@@ -195,6 +195,8 @@ The JSON gateway is a moderate project. A paid service is substantially harder b
 | Gift claims, bonuses and operations | Moderate after the ledger | Gifts add a single-use entitlement and a refund path after redemption. Bonuses add eligibility and a one-time grant on the next purchase. Operating the pilot adds monitoring, backups and support. |
 
 ### Schedule for one developer
+
+The [full sprint plan](TOKEN_API_SPRINTS.md) details work, dependencies and acceptance tests for Sprints 0–6. The [Sprint 0 specification](TOKEN_API_SPRINT_0.md) records the proposed pilot contract and open commercial decisions.
 
 Estimates assume a developer familiar with the repo, one text model, a small catalog of preset packs, one market and payment processor, a simple dashboard, and a deployment environment with managed PostgreSQL. A developer-day is one focused workday. Sprint length can vary with availability. Provider and processor approval lead times, and the 30-day customer observation period, sit outside the engineering estimates. Start the approval conversations in Sprint 0 while building locally or in sandbox.
 

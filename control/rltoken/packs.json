@@ -1,0 +1,30 @@
+{
+  "packs": [
+    {
+      "package_id": "standard",
+      "version": 1,
+      "credits": 10000000,
+      "amount_minor": 499,
+      "currency": "USD",
+      "published": true,
+      "max_purchases_per_workspace": 1
+    },
+    {
+      "package_id": "trial",
+      "version": 1,
+      "credits": 500000,
+      "amount_minor": 100,
+      "currency": "USD",
+      "published": false,
+      "max_purchases_per_workspace": 1
+    },
+    {
+      "package_id": "small",
+      "version": 1,
+      "credits": 2000000,
+      "amount_minor": 499,
+      "currency": "USD",
+      "published": false
+    }
+  ]
+}

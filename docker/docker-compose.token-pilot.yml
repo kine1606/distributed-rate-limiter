@@ -1,0 +1,124 @@
+name: token-pilot
+
+x-gateway: &gateway
+  image: token-pilot-gateway:local
+  environment:
+    TOKEN_API_LEDGER_DSN: "postgresql://pilot:${TOKEN_PILOT_DB_PASSWORD:?set a hex database password}@postgres:5432/pilot"
+    TOKEN_API_KEYS_DB: /var/lib/token-api/keys.db
+    TOKEN_API_FINGERPRINT_KEY: "${TOKEN_PILOT_FINGERPRINT_KEY:?set a 64-character hex fingerprint key}"
+    TOKEN_API_CHECKOUT_SECRET: "${TOKEN_PILOT_CHECKOUT_SECRET:?set a separate checkout secret}"
+    TOKEN_API_LIMITER: limiter:50051
+    TOKEN_API_TRAFFIC_RULE: pilot_text
+    TOKEN_API_READY_RULE: pilot_ready
+    TOKEN_API_PAYMENT_REPLAY_SECONDS: 5
+    TOKEN_API_SECURE_COOKIES: 1
+  volumes:
+    - keys:/var/lib/token-api
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pilot
+      POSTGRES_DB: pilot
+      POSTGRES_PASSWORD: "${TOKEN_PILOT_DB_PASSWORD:?set a hex database password}"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: [CMD, pg_isready, -U, pilot, -d, pilot]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+
+  redis:
+    image: redis:7.4
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec docker-entrypoint.sh redis-server --cluster-enabled yes --cluster-config-file nodes.conf \
+          --cluster-announce-ip "$$(hostname -i)" --appendonly yes
+    volumes:
+      - redis:/data
+    networks: [backend]
+
+  redis-init:
+    image: redis:7.4
+    depends_on: [redis]
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        for n in $$(seq 1 30); do
+          if redis-cli -h redis ping 2>/dev/null | grep -qx PONG; then break; fi
+          sleep 1
+        done
+        if redis-cli -h redis cluster info | grep -q 'cluster_slots_assigned:0'; then
+          redis-cli -h redis cluster addslotsrange 0 16383 | grep -qx OK
+        fi
+        for n in $$(seq 1 30); do
+          if redis-cli -h redis cluster info | grep -q 'cluster_state:ok'; then exit 0; fi
+          sleep 1
+        done
+        exit 1
+    networks: [backend]
+
+  limiter:
+    image: "${TOKEN_PILOT_LIMITER_IMAGE:-token-pilot-limiter:local}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["0.0.0.0:50051", "/etc/ratelimiter/token_pilot.yaml", "redis:6379", "/usr/share/ratelimiter/lua", "strict"]
+    environment:
+      RL_METRICS_ADDR: 0.0.0.0:9100
+    volumes:
+      - ../config/token_pilot.yaml:/etc/ratelimiter/token_pilot.yaml:ro
+    depends_on:
+      redis-init: {condition: service_completed_successfully}
+    networks: [backend]
+
+  migrate:
+    <<: *gateway
+    pull_policy: never
+    command: [python, -m, rltoken.ledger_cli, init]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [backend]
+
+  gateway:
+    <<: *gateway
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.token-gateway
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      limiter: {condition: service_started}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/readyz', timeout=4).close()"]
+      interval: 4s
+      timeout: 5s
+      retries: 12
+    stop_grace_period: 20s
+    networks: [edge, backend]
+
+  proxy:
+    image: caddy:2-alpine
+    ports:
+      - "127.0.0.1:${TOKEN_PILOT_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./token-pilot.Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on:
+      gateway: {condition: service_healthy}
+    networks: [edge]
+
+networks:
+  edge: {}
+  backend:
+    internal: true
+
+volumes:
+  postgres: {}
+  redis: {}
+  keys: {}
+  certificates: {}

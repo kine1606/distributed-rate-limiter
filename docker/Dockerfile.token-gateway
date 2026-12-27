@@ -1,0 +1,16 @@
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates python3-venv python3-setuptools python3-grpcio python3-grpc-tools \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY control/requirements.txt .
+RUN python3 -m venv --system-site-packages /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt \
+    && useradd --system --no-create-home --uid 10001 gateway \
+    && install -d -o gateway -m 0700 /var/lib/token-api
+COPY control/rlcontrol /app/control/rlcontrol
+COPY control/rltoken /app/control/rltoken
+COPY proto /app/proto
+ENV PATH="/opt/venv/bin:$PATH" PYTHONPATH=/app/control PYTHONDONTWRITEBYTECODE=1
+USER gateway
+CMD ["uvicorn", "rltoken.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8091", "--timeout-graceful-shutdown", "12", "--no-proxy-headers"]

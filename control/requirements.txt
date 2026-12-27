@@ -5,6 +5,8 @@ fastapi==0.115.6
 uvicorn==0.32.1
 redis==5.2.1
 httpx==0.28.1
+psycopg==3.3.10
+psycopg-binary==3.3.10
 # their dependencies, as tested
 annotated-types==0.8.0
 anyio==4.15.1

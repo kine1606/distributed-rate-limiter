@@ -1,0 +1,15 @@
+# Request and readiness limits for the isolated prepaid pilot gateway.
+rules:
+  pilot_text:
+    algorithm: token_bucket
+    limit: 10
+    refill_per_sec: 2
+    strict: true
+    failure_policy: fail_closed
+
+  pilot_ready:
+    algorithm: token_bucket
+    limit: 20
+    refill_per_sec: 4
+    strict: true
+    failure_policy: fail_closed

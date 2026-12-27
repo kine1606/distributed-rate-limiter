@@ -1,0 +1,12 @@
+{
+    admin off
+    skip_install_trust
+}
+
+https://localhost {
+    tls internal
+    request_body {
+        max_size 65536
+    }
+    reverse_proxy gateway:8091
+}

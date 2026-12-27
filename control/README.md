@@ -23,6 +23,223 @@ A Redis that requires a password or an ACL user (it should, outside a private ne
 `RL_REDIS_PASSWORD` (and `RL_REDIS_USER`) for the API, the notifier, the billing job and the limiter alike;
 `redis-cli` and `tools/rlctl` read `REDISCLI_AUTH`.
 
+## Prepaid text API sandbox
+
+The text gateway connects authenticated JSON requests to the existing C++ limiter and a local fake model.
+Run the sandbox on loopback from the repository root after `control/setup.sh`. It uses the system
+`grpcio` and `grpcio-tools` packages installed by `scripts/setup.sh`.
+
+For the Sprint 4 deployment, operator controls and restore drill, see the [pilot runbook](../docs/TOKEN_API_PILOT_RUNBOOK.md).
+
+### Try the gateway
+
+Start the development Redis Cluster and build the limiter if needed. Run the limiter in one terminal.
+
+```bash
+docker compose -p ratelimiter-dev -f docker/docker-compose.dev.yml up -d
+scripts/build.sh release
+RL_METRICS_ADDR=off build/release/rate_limiter_server \
+  127.0.0.1:50051 config/rules.yaml 127.0.0.1:7001 lua strict
+```
+
+In another terminal, issue a key with the local operator command and serve the gateway. Use a single
+worker for this demo so all requests share its receipt state. The key store retains only digests.
+
+```bash
+export TOKEN_API_KEYS_DB="$(mktemp -d)/keys.db"
+export TOKEN_API_LIMITER=127.0.0.1:50051
+export TOKEN_API_TRAFFIC_RULE=demo
+read -r GATEWAY_KEY_ID GATEWAY_API_KEY < <(
+  PYTHONPATH=control control/.venv/bin/python -m rltoken.keys --db "$TOKEN_API_KEYS_DB" issue alice |
+    control/.venv/bin/python -c 'import json, sys; key=json.load(sys.stdin); print(key["key_id"], key["api_key"])'
+)
+control/.venv/bin/uvicorn --app-dir control rltoken.api:create_app \
+  --factory --host 127.0.0.1 --port 8091 &
+TOKEN_API_GATEWAY_PID=$!
+```
+
+Open `http://127.0.0.1:8091/docs` and use **Authorize** with the key, or run the commands below.
+
+```bash
+TOKEN_RECEIPT=$(curl -fsS http://127.0.0.1:8091/v1/text \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" \
+  -H 'Idempotency-Key: first-text-demo' \
+  -H 'Content-Type: application/json' \
+  -d '{"input":"Summarize this product description.","max_output_tokens":32}')
+printf '%s\n' "$TOKEN_RECEIPT"
+
+TOKEN_STATUS_URL=$(printf '%s' "$TOKEN_RECEIPT" |
+  control/.venv/bin/python -c 'import json, sys; print(json.load(sys.stdin)["status_url"])')
+curl -fsS "http://127.0.0.1:8091$TOKEN_STATUS_URL" \
+  -H "Authorization: Bearer $GATEWAY_API_KEY"
+```
+
+The first response contains synthetic text, mock usage and estimated held and charged credits.
+Repeating the same idempotency key and body returns the existing receipt without the text. A
+different body under that key returns `409`. The `demo` rule allows five requests in a burst and
+refills one per second. Use fresh idempotency keys to exercise the burst. A second key for the same
+workspace shares its bucket. A key issued for a different workspace has a separate bucket and
+cannot read the first workspace’s receipts.
+
+Revoke an issued key with the command below. Revocation is visible on the next authentication, and
+a newly issued key for the same workspace can read its prior receipts and use the same limit.
+
+```bash
+PYTHONPATH=control control/.venv/bin/python -m rltoken.keys \
+  --db "$TOKEN_API_KEYS_DB" revoke "$GATEWAY_KEY_ID"
+kill "$TOKEN_API_GATEWAY_PID"
+```
+
+| Setting | Default and behavior |
+| --- | --- |
+| `TOKEN_API_KEYS_DB` | Path to the local workspace key database. Set it to enable the text route. |
+| `TOKEN_API_LIMITER` | `127.0.0.1:50051`, the loopback gRPC address |
+| `TOKEN_API_TRAFFIC_RULE` | `demo`, selected by the server |
+| `TOKEN_API_LIMITER_KEY` | Optional internal check key for a limiter using merchant tenancy |
+| `TOKEN_API_LIMITER_TIMEOUT` | `0.2` seconds per `Check` |
+| `TOKEN_API_MAX_IN_FLIGHT` | `4` concurrent request pipelines per process |
+| `TOKEN_API_PROVIDER_TIMEOUT` | `2` seconds each for mock count and generation |
+| `TOKEN_API_FAKE_OUTCOME` | `ok`, `count_error`, `failed`, or `uncertain` |
+| `TOKEN_API_FAKE_DELAY` | `0` seconds of generation delay. A delay beyond the provider deadline yields an uncertain receipt. |
+
+Without a ledger DSN, this demo returns estimates and keeps up to 4,096 receipts in memory. That
+state resets on restart. Pending and uncertain replies use `202` and a status URL. The fake model
+counts whitespace-delimited words.
+
+Run `control/run_tests.sh tests.test_token_gateway tests.test_token_api tests.test_gateway` for the
+gateway, pricing and earlier example tests.
+
+### Run the prepaid ledger
+
+Create an empty local PostgreSQL database. After provisioning a workspace key and starting the
+limiter as above, start a new gateway process with the DSN and a 32-byte fingerprint secret.
+Reuse the same secret and key database on restart and across workers for the same ledger. The
+ledger binds the secret at startup so a changed secret cannot silently invalidate old retries.
+
+```bash
+export TOKEN_API_LEDGER_DSN='postgresql://localhost/token_api_dev'
+export TOKEN_API_FINGERPRINT_KEY="$(control/.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+export PYTHONPATH=control
+control/.venv/bin/python -m rltoken.ledger_cli init
+control/.venv/bin/python -m rltoken.ledger_cli grant alice initial-test-pack 10000000
+control/.venv/bin/uvicorn --app-dir control rltoken.api:create_app \
+  --factory --host 127.0.0.1 --port 8091
+```
+
+Use the key and JSON example above. This mode debits **test credits** using fake-provider usage.
+Requests reserve the wallet, UTC day and supplier budget together before dispatch. The receipt
+records the charge and releases unused credits. An empty wallet returns `402`. Inadequate daily
+headroom returns `429` and can suggest a smaller output cap. PostgreSQL or limiter failures before
+dispatch stop generation. A same-key retry can retrieve its receipt after a gateway restart.
+
+| Operation | Command or endpoint |
+| --- | --- |
+| Read balances and charges | Authenticated `GET /v1/balance`, `GET /v1/usage?limit=50` and `GET /v1/requests/{id}`. Use `next_before` as `before` to page usage backwards. |
+| Give test credits | `python -m rltoken.ledger_cli grant <workspace> <unique-reference> <credits>`. Repeating the same grant is idempotent. |
+| Change a daily limit | `python -m rltoken.ledger_cli set-daily-limit <workspace> <credits>`. A reduction below committed use takes effect on the next UTC day. |
+| Reconcile projections | `python -m rltoken.ledger_cli audit`. Compares grants, UTC days and supplier exposure with the journal and lists outstanding supplier holds. |
+| Recover expired work | The gateway checks automatically. `python -m rltoken.ledger_cli recover` processes an additional batch. |
+| Control generation and budget | `pause`, `resume`, and `set-budget <usd-nanos>` via `rltoken.ledger_cli`. The initial test ceiling is 20,000,000,000 USD nanodollars ($20). |
+| Resolve supplier-only exposure | `python -m rltoken.ledger_cli reconcile-supplier <workspace> <request-id> <usd-nanos>` after confirming the cost of a released request. This changes supplier totals only. |
+
+An abandoned pre-dispatch hold can expire safely. If generation may have started, the receipt
+becomes uncertain and the request is never resubmitted under the same key. After the 24-hour
+reconciliation window, the customer receives a no-charge release if usage is unconfirmed. The
+supplier hold remains until reconciled. The journal and receipts omit input and generated text.
+
+The [Responses adapter](rltoken/responses_provider.py) has offline contract tests for matching input,
+the output cap, and Standard no-cache-write generation. The gateway still selects the fake model.
+Activating real generation requires a bounded test project and validation of count endpoint
+billing, actual usage, and provider cost. [OpenAI token count](https://developers.openai.com/api/docs/guides/token-counting) · [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+```bash
+TOKEN_API_TEST_LEDGER_DSN="$TOKEN_API_LEDGER_DSN" control/run_tests.sh \
+  tests.test_token_prepaid tests.test_token_responses tests.test_token_gateway tests.test_token_api
+```
+
+Use a disposable test database. The PostgreSQL integration cases create and remove their own schemas.
+
+### Run the sandbox storefront
+
+Use the same PostgreSQL DSN, fingerprint key and workspace key database as the prepaid gateway.
+Update the schema before enabling checkout. Set a separate sandbox notice secret, publish the
+catalog and issue a workspace sign-in key.
+
+```bash
+export TOKEN_API_CHECKOUT_SECRET="$(control/.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+export PYTHONPATH=control
+control/.venv/bin/python -m rltoken.ledger_cli init
+control/.venv/bin/python -m rltoken.ledger_cli publish-catalog
+control/.venv/bin/python -m rltoken.keys --db "$TOKEN_API_KEYS_DB" issue-signin alice
+```
+
+Restart the local gateway with those variables and open `http://127.0.0.1:8091/shop`. Sign in with
+the workspace sign-in key, open a pack and select **Simulate payment**. The hosted simulator uses no
+card details. Follow the link back to the workspace. The order and balance appear together after
+fulfillment. Create an API key, copy the JSON request and see the charge in recent usage. An API
+key is scoped to inference and reads. The separate sign-in key opens a time-limited workspace
+session for checkout and key management.
+
+To change an offer, copy `rltoken/packs.json`, keep the old version unpublished and publish a
+new version with the new terms. Run `rltoken.ledger_cli publish-catalog <path>`. The storefront
+and pricing API read the same published rows. An open checkout retains its original amount,
+currency, credits and tariff. Slots are limited to five for the pilot and one per workspace.
+An expired unpaid session frees its slot. A delayed payment holds its slot until resolved.
+
+| Scenario | Sandbox operator command |
+| --- | --- |
+| Resolve a delayed payment | `python -m rltoken.ledger_cli simulate-payment <order-id> paid` or `failed` |
+| Freeze a disputed grant, refund it, or restore access after dispute resolution | Run `simulate-payment <order-id>` with `disputed`, `refunded`, or `paid` |
+| Replay undelivered notices | `python -m rltoken.ledger_cli replay-checkouts` |
+| Review orders and processor state | `python -m rltoken.ledger_cli audit-checkouts` |
+
+Fulfillment verifies signed notices, loads the simulator’s stored payment state, validates the saved
+terms, and creates the grant and paid order in one transaction. Refunds reverse unused credits.
+Disputes freeze new use of the affected grant. Credits already reserved can settle, and the
+unused portion of a refunded hold is reversed when the hold closes.
+
+This is the local payment emulator. A selected processor’s hosted test checkout and webhook
+credentials are needed for the external sandbox verification.
+
+```bash
+TOKEN_API_TEST_LEDGER_DSN="$TOKEN_API_LEDGER_DSN" control/run_tests.sh tests.test_token_checkout
+```
+
+### Try the pricing and credit previews
+
+The Sprint 0 calculator takes fixture token counts and balances. Use port 8091 if you already started
+the gateway above, or start the API by itself as below to run the previews on port 8090 without
+Redis or a limiter.
+
+```bash
+control/.venv/bin/uvicorn --app-dir control rltoken.api:create_app --factory --host 127.0.0.1 --port 8090
+```
+
+```bash
+curl -sS http://127.0.0.1:8090/v1/pricing
+
+# 9.99M credits used out of 10M today leaves 100,000 tenths (10,000 credits).
+curl -sS -i http://127.0.0.1:8090/sandbox/v1/admission \
+  -H 'Content-Type: application/json' \
+  -d '{"input_tokens":6000,"max_output_tokens":1024,"wallet_available_tenths":2000000,"daily_available_tenths":100000}'
+
+curl -sS http://127.0.0.1:8090/sandbox/v1/settlement \
+  -H 'Content-Type: application/json' \
+  -d '{"input_tokens":1000,"max_output_tokens":500,"usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":250}}'
+```
+
+The admission preview returns HTTP 429, a required hold of 11,120 credits and a suggested
+800-output-token cap. The settlement preview holds 3,500 credits, charges 2,070 and releases 1,430.
+
+For a catalog experiment, copy [packs.json](rltoken/packs.json), set `TOKEN_API_CATALOG` to the copy
+and restart. An entry specifies the stable package ID, version, whole credit quantity, price in
+currency minor units and whether it is published. Publish the trial or small pack by setting
+`published` to `true`. To replace the standard offer, turn off its old version and add a new version
+with the new terms. The pricing response lists published versions. Purchase limits and prices become
+enforceable when the order, checkout and wallet are implemented.
+
+See the [sprint plan](../docs/TOKEN_API_SPRINTS.md) for durable accounting, checkout, and pilot delivery.
+
 ## The API
 
 There are two callers, each with its own bearer credential.

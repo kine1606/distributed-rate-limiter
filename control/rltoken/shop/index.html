@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token API workspace</title>
+  <link rel="stylesheet" href="/shop-assets/shop.css">
+  <script defer src="/shop-assets/shop.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="/shop">Token API</a>
+      <div class="nav-actions"><span class="test">Sandbox</span><button id="signout" hidden>Sign out</button></div>
+    </div>
+  </header>
+  <main class="wrap">
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <section id="signin" class="auth card" hidden>
+      <h1>Sign in to your workspace</h1>
+      <p>Use the sign-in key issued by your sandbox operator.</p>
+      <form id="signin-form">
+        <label for="credential">Workspace sign-in key</label>
+        <input id="credential" type="password" maxlength="64" required autocomplete="off">
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+    </section>
+    <section id="dashboard" hidden>
+      <div class="intro">
+        <div><h1 id="workspace"></h1><p>Prepaid credits for text generation.</p></div>
+        <button id="refresh">Refresh</button>
+      </div>
+      <div class="balances">
+        <div class="card"><div class="label">Wallet credits</div><strong id="wallet">—</strong></div>
+        <div class="card"><div class="label">Daily credits left</div><strong id="daily">—</strong><p>Resets at midnight UTC</p></div>
+        <div class="card"><div class="label">Credits held</div><strong id="held">—</strong></div>
+      </div>
+      <section class="section">
+        <h2>Credit packs</h2>
+        <p id="rates"></p>
+        <div id="packs" class="packs"></div>
+      </section>
+      <div class="details section">
+        <section class="card">
+          <h2>Orders</h2>
+          <div id="orders" class="rows"></div>
+        </section>
+        <section class="card">
+          <div class="section-head"><h2>API keys</h2><button class="primary" id="new-key">Create key</button></div>
+          <div id="key-created" hidden>
+            <label for="key-value">Copy this key now</label>
+            <input id="key-value" readonly>
+            <label for="example">Example request</label>
+            <textarea id="example" rows="4" readonly></textarea>
+          </div>
+          <div id="keys" class="rows"></div>
+        </section>
+      </div>
+      <section class="section card">
+        <h2>Recent usage</h2>
+        <div id="usage" class="rows"></div>
+      </section>
+    </section>
+    <section id="checkout" class="checkout card" hidden>
+      <a href="/shop">Back to workspace</a>
+      <h1>Sandbox checkout</h1>
+      <p id="summary"></p>
+      <div id="order-state" class="state"></div>
+      <div id="payment-options" class="checkout-actions" hidden>
+        <button class="primary" data-outcome="paid">Simulate payment</button>
+        <button data-outcome="pending">Simulate delayed payment</button>
+        <button data-outcome="failed">Simulate decline</button>
+      </div>
+      <p>Test credits only. No payment details are collected.</p>
+    </section>
+  </main>
+</body>
+</html>
