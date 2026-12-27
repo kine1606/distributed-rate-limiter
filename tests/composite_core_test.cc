@@ -33,6 +33,11 @@ class FakeBackend final : public RedisBackend {
     }
     done(replies[rule.name]);
   }
+  void EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost,
+                    std::string_view request_id, ScriptCallback done) override {
+    ++customer_calls;  // one round trip; its steps are recorded in `calls` like single scripts
+    RedisBackend::EvalCustomer(burst, quota, key, cost, request_id, std::move(done));
+  }
   void Return(const Rule& rule, std::string_view key, std::uint32_t tokens, ScriptCallback done) override {
     returns.push_back({rule.name, std::string(key), tokens, {}, rule.limit, rule.overage});
     done({.allowed = true});
@@ -54,7 +59,7 @@ class FakeBackend final : public RedisBackend {
   std::unordered_map<std::string, std::deque<ScriptResult>> next;  // by rule name, one per call, first
   std::unordered_map<std::string, ScriptResult> replies;            // by rule name; default: denied
   HashResult plan;
-  int plan_reads = 0;
+  int plan_reads = 0, customer_calls = 0;
 };
 
 // Records what reaches the engine behind CompositeCore.
@@ -125,6 +130,7 @@ TEST_F(CompositeCoreTest, AllowedAnswersWithTheDailyQuotaAfterOnePlanRead) {
   EXPECT_EQ(r.remaining, 1999u);
   EXPECT_EQ(r.reset_after_ms, 60'000u);
   EXPECT_EQ(redis.plan_reads, 1);  // one read serves both rules
+  EXPECT_EQ(redis.customer_calls, 1);  // and one round trip
   ASSERT_EQ(redis.calls.size(), 2u);
   EXPECT_EQ(redis.calls[0].rule, "burst");  // burst first, with the plan's numbers
   EXPECT_EQ(redis.calls[0].limit, 20u);
@@ -151,6 +157,26 @@ TEST_F(CompositeCoreTest, BurstDenialAnswersAtOnceAndUsesNoQuota) {
   EXPECT_EQ(r.retry_after_ms, 500u);
   ASSERT_EQ(redis.calls.size(), 1u);
   EXPECT_EQ(redis.calls[0].rule, "burst");
+}
+
+// The flood that cost Redis a script per call (docs/thesis/evidence/noisy_neighbour_2026-10-23.md).
+TEST_F(CompositeCoreTest, AFloodOverTheBurstAsksRedisOnlyForWhatTheBucketCouldAdmit) {
+  redis.replies["burst"] = {.allowed = false, .retry_after_ms = 50};  // empty: 20 a second refill it
+  EXPECT_EQ(Run().reason, Reason::kRateLimited);
+  for (int i = 0; i < 100; ++i) {
+    const auto r = Run();
+    EXPECT_EQ(r.reason, Reason::kRateLimited);
+    EXPECT_EQ(r.limit, 20u);
+    EXPECT_EQ(r.retry_after_ms, 50u);
+  }
+  EXPECT_EQ(redis.customer_calls, 1);
+  g_now = 50 * kMs;  // one token is back: one call goes to Redis, which admits it
+  redis.replies["burst"] = {.allowed = true};
+  EXPECT_TRUE(Run().allowed);
+  EXPECT_EQ(Run().reason, Reason::kRateLimited);
+  EXPECT_EQ(redis.customer_calls, 2);
+  redis.plan.fields["burst"] = "40";  // an upgrade applies to the next call
+  EXPECT_TRUE(Run().allowed);
 }
 
 TEST_F(CompositeCoreTest, CapOverageIsAllowedAsOverage) {
@@ -221,7 +247,7 @@ TEST_F(CompositeCoreTest, AnUnknownCustomerWhileRedisIsDownIsFreeAndFailsClosed)
 TEST_F(CompositeCoreTest, QuotaUnreachableDeniesAndCachesNothing) {
   redis.replies["daily_quota"] = {.redis_error = true};
   EXPECT_EQ(Run().reason, Reason::kUnavailable);
-  EXPECT_EQ(redis.returns.size(), 1u);  // the request was denied, so its burst token goes back
+  EXPECT_TRUE(redis.returns.empty());   // burst and quota are one script: whether it ran is unknown
   EXPECT_EQ(deny.Size(), 0u);           // not a quota decision: nothing to remember
 }
 
@@ -253,7 +279,7 @@ TEST_F(CompositeCoreTest, RedisDownAtTheQuotaStepFollowsThePlan) {
   redis.plan.fields.erase("failure");  // the Free default: closed
   r = Run();
   EXPECT_EQ(r.reason, Reason::kUnavailable);
-  EXPECT_EQ(redis.returns.size(), 1u);  // denied: the burst token goes back
+  EXPECT_TRUE(redis.returns.empty());  // one script: whether the token was taken is unknown
 }
 
 // The original was denied under the old plan; its replay after an upgrade must not deny the
@@ -286,6 +312,8 @@ TEST_F(CompositeCoreTest, EveryCustomerDecisionIsRecordedOnce) {
   run(3);                                                       // allowed
   redis.replies["burst"] = {.allowed = false, .retry_after_ms = 500};
   run(1);                                                       // burst denial
+  run(1);                                                       // still over its burst: answered locally
+  g_now += 1'000 * kMs;                                         // the bucket is full again
   redis.replies["burst"] = {.allowed = true};
   redis.replies["daily_quota"] = {.allowed = false, .retry_after_ms = 60'000, .reset_after_ms = 60'000};
   run(1);                                                       // quota denial
@@ -294,6 +322,7 @@ TEST_F(CompositeCoreTest, EveryCustomerDecisionIsRecordedOnce) {
   run(2);                                                       // suspended
   recorded.Check({"cust:42", "api_default", 1}, [](const CheckResult&) {});  // not a customer rule
   EXPECT_EQ(seen, (std::vector<Decision>{{"cust:42", Reason::kAllowed, 3},
+                                         {"cust:42", Reason::kRateLimited, 1},
                                          {"cust:42", Reason::kRateLimited, 1},
                                          {"cust:42", Reason::kQuotaExhausted, 1},
                                          {"cust:42", Reason::kQuotaExhausted, 1},
@@ -360,6 +389,7 @@ TEST_F(LeasedQuotaTest, ALargePlanTakesItsQuotaFromALease) {
   EXPECT_EQ(q[0].limit, 1'000'000u);
   EXPECT_EQ(q[0].overage, Overage::kHard);  // a lease never takes overage
   EXPECT_EQ(redis.calls.size(), 6u);        // burst is still checked per call
+  EXPECT_EQ(redis.customer_calls, 0);       // alone: the lease decides the quota
 }
 
 // Leases refer to their rule, so the table of leased-quota rules is fixed and never freed: 64 plan
@@ -513,6 +543,7 @@ TEST_F(MerchantLimitsTest, WithinItsLimitsACallTakesCapacityBetweenBurstAndQuota
   EXPECT_EQ(Called(), (std::vector<std::string>{"merchant_checks", "burst", "merchant_capacity", "daily_quota"}));
   EXPECT_EQ(redis.calls[0].amount, 1u);  // a check is one check, whatever its cost
   EXPECT_EQ(redis.calls[2].amount, 3u);  // capacity is taken by cost
+  EXPECT_EQ(redis.customer_calls, 0);    // so burst and quota cannot share a round trip
 }
 
 TEST_F(MerchantLimitsTest, OverCapacityAFreePlanIsRefusedAndUsesNoQuota) {
@@ -581,6 +612,33 @@ TEST_F(MerchantLimitsTest, OnTheLeasedEngineAFloodOverCapacityCostsRedisNothing)
   redis.replies["merchant_capacity"] = {.allowed = true, .remaining = 10};
   EXPECT_TRUE(RunAs(leased_core).allowed);
   EXPECT_EQ(Count("merchant_capacity"), 2);
+}
+
+// A call the capacity refuses keeps none of its customer's burst, so the local copy of a bucket Redis
+// denied before must not lose tokens to it: whether Redis refused the capacity,
+TEST_F(MerchantLimitsTest, ACallRefusedForCapacityCostsNoBurst) {
+  redis.replies["burst"] = {.allowed = false, .retry_after_ms = 50};
+  EXPECT_EQ(RunAs(core).reason, Reason::kRateLimited);
+  g_now += 50 * kMs;  // one token is back
+  redis.replies["burst"] = {.allowed = true};
+  redis.replies["merchant_capacity"] = {.allowed = false, .retry_after_ms = 40};
+  EXPECT_EQ(RunAs(core).retry_after_ms, 40u);
+  redis.replies["merchant_capacity"] = {.allowed = true};
+  EXPECT_TRUE(RunAs(core).allowed);
+}
+
+// or this instance did, from what Redis said last.
+TEST_F(MerchantLimitsTest, ACallRefusedLocallyForCapacityCostsNoBurst) {
+  redis.replies["burst"] = {.allowed = false, .retry_after_ms = 50};
+  EXPECT_EQ(RunAs(leased_core).reason, Reason::kRateLimited);
+  redis.replies["burst"] = {.allowed = true};
+  redis.replies["merchant_capacity"] = {.allowed = false, .retry_after_ms = 61};
+  leased_core.Check({"acme|cust:7", "customer", 1, {}, &limits}, [](const CheckResult&) {});  // capacity is out
+  g_now += 60 * kMs;  // 1.2 tokens back
+  EXPECT_EQ(RunAs(leased_core).retry_after_ms, 1u);
+  g_now += 1 * kMs;
+  redis.replies["merchant_capacity"] = {.allowed = true};
+  EXPECT_TRUE(RunAs(leased_core).allowed);
 }
 
 TEST_F(MerchantLimitsTest, OnTheLeasedEngineAWhollyReservedCapacityRefusesFreeCallsBeforeTheBurst) {

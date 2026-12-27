@@ -114,6 +114,11 @@ class ScriptedRedis final : public RedisBackend {
     }
     done(r);
   }
+  void EvalCustomer(const Rule& burst, const Rule&, std::string_view, std::uint32_t, std::string_view,
+                    ScriptCallback done) override {
+    ++customers;
+    Eval(burst, {}, 1, {}, std::move(done));
+  }
   void Return(const Rule&, std::string_view, std::uint32_t, ScriptCallback done) override {
     ScriptResult r;
     {
@@ -148,6 +153,7 @@ class ScriptedRedis final : public RedisBackend {
   std::deque<HashResult> hashes{HashResult{}};
   std::vector<std::uint32_t> limits;
   int returns = 0, reads = 0;
+  std::atomic<int> customers{0};
 };
 
 const ScriptResult kTimeout{.redis_error = true, .timed_out = true};
@@ -212,6 +218,23 @@ TEST_F(ResilientBackendTest, QuotaScriptsAreNeverRetried) {
   EvalAndWait(quota);
   EvalAndWait(quota, "req-1");
   EXPECT_EQ(redis.Calls(), 2);
+}
+
+// A customer check counts the quota in the same script, so the same rule holds; it stays one call, and
+// feeds and obeys the breaker of its key like any other.
+TEST_F(ResilientBackendTest, CustomerChecksAreOneCallNeverRetriedAndObeyTheBreaker) {
+  redis.script = {kTimeout};
+  const auto check = [this] {
+    std::promise<ScriptResult> p;
+    backend.EvalCustomer(bucket, quota, "k", 1, "req-1", [&p](const ScriptResult& r) { p.set_value(r); });
+    return p.get_future().get();
+  };
+  EXPECT_TRUE(check().redis_error);
+  EXPECT_EQ(redis.customers, 1);
+  for (int i = 0; i < 5; ++i) check();
+  EXPECT_EQ(breaker.state(), State::kOpen);
+  EXPECT_TRUE(check().redis_error);
+  EXPECT_EQ(redis.customers, 6);  // the seventh was answered without Redis
 }
 
 // MOVED or a script error means Redis answered: one bad rule must not open the breaker for everyone.

@@ -168,19 +168,24 @@ Take `Check{key: "cust:42", rule: "customer"}` for a Pay customer.
 1. A gRPC thread receives the call. The service validates it and counts it as in flight.
 2. The plan comes from the calling thread's own copy (no lock), else from the shared cache, else
    from one `HGETALL` that every check of this customer waiting at that moment shares.
-3. A suspended plan, or a denial in the deny cache, answers at once without Redis.
-4. The burst script runs on the master that owns `{cust:42}`. A denial answers `RATE_LIMITED`.
-5. The quota script runs on the same master. For a plan of 100,000 a day or more, a lease of the
+3. A suspended plan, or a denial in the deny cache (of the quota or of the burst), answers at once
+   without Redis.
+4. One script on the master that owns `{cust:42}` decides the burst limit. A denial answers
+   `RATE_LIMITED`.
+5. The same script then decides the quota. For a plan of 100,000 a day or more, a lease of the
    day's counter answers instead, and Redis is asked only to refill it.
 6. The Redis I/O thread that received the reply builds the answer, finishes the RPC, records the
    metrics, and records a usage event.
 
-A Pay or Free customer's check therefore costs two Redis round trips, one after the other (one when
-the burst limit denies), plus a plan read every five seconds per instance; an enterprise customer's check costs one, plus refills; and a
-check of a leased rule such as `api_default` costs none when its lease holds tokens, and is then
-answered on the gRPC thread itself. Both of a customer's keys live on one master, so a single script
-could check burst and quota in one round trip. The design instead moves the burst limit towards a
-per-customer lease, which removes its round trip altogether.
+A customer's check therefore costs one Redis round trip, plus a plan read every five seconds per
+instance and, for an enterprise customer, lease refills. A check of a leased rule such as
+`api_default` costs none when its lease holds tokens, and is then answered on the gRPC thread itself.
+Both of a customer's keys live on one master, which is what lets one script check them.
+
+Until December 2026 burst and quota were two scripts and two round trips, one after the other. The
+measurements of Chapter 5 and the estimate of 3.8.3 are of that version, unless they say otherwise. A
+check under a merchant's capacity (3.9) still runs them separately, because the capacity is taken
+between the two.
 
 No thread waits for Redis. Table 3.4 lists the threads of an instance.
 
@@ -615,14 +620,17 @@ was denied 74,881 times a second, the instance's rate for any check, and cost Re
 seconds, both of them plan re-reads. At a fixed 10,000 calls a second a denial took 0.24 ms at the
 median and 0.61 ms at p99. The lock stays.
 
-The cache holds quota denials only. A tenant within its daily quota but far over its burst limit
-gets `RATE_LIMITED` from the burst script, one Redis call per attempt. In the noisy-neighbour test
+The cache first held quota denials only. A tenant within its daily quota but far over its burst limit
+got `RATE_LIMITED` from the burst script, one Redis call per attempt. In the noisy-neighbour test
 (evaluation test 11, `docs/thesis/evidence/noisy_neighbour_2026-10-23.md`), one such tenant at 20,000
 calls a second raised its master's load from 3,319 to 25,233 calls a second, and the other tenants'
 p99 from 4.5 to 31 ms; their answers stayed right. The same flood over quota cost Redis nothing.
-Leased rules already deny locally until the retry time Redis returned (3.5.2, step 7), and the same
-local denial for the customer's burst check is the fix. It is future work, because the retry time
-depends on the cost that was denied.
+Leased rules already deny locally until the retry time Redis returned (3.5.2, step 7). For a customer's
+burst the retry time is not enough: it depends on the cost that was denied, and a plan with a high
+refill rate has a token back before Redis answers. The cache therefore keeps a copy of the bucket Redis
+denied, refills it at the plan's rate, and takes from it the tokens of every call it lets through. The
+copy only refuses, so it cannot loosen the limit, and a flood costs Redis the calls the bucket could
+admit (`docs/thesis/evidence/customer_path_2026-12-27.md`).
 
 **Correctness.** A denial recorded at the moment of a lookup in the same shard can be missed once;
 that check then asks Redis, which denies too, so the cache can make an answer slower but never looser.
@@ -864,9 +872,10 @@ with today's customer check: its p99 was already 2.14 ms at 5,000 checks per sec
 | customer checks, enterprise plans | at most 50 | 9 | the burst script |
 | customer checks, Free and Pay plans | at most 50 | 17 | two scripts per check |
 
-The table shows where the design's cost lies: in the customer check's two Redis round trips. Leasing
-the burst limit per customer, the future work named in 3.2.1, would turn the last row into the second
-and, for customers far below their limit, much of the second into the first.
+The table shows where the design's cost lies: in the customer check's two scripts. Running them as one
+(3.2.2) removes a round trip but not their work in Redis, so the number of masters stands. Leasing the
+burst limit per customer would turn the last row into the second and, for customers far below their
+limit, much of the second into the first.
 
 ### 3.8.4 Assumptions
 

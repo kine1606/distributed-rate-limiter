@@ -116,13 +116,14 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
       return;
     }
     const Plan plan = *p;  // `p` dies when this callback returns
+    const std::int64_t now = now_();
     if (plan.suspended) {
       CheckResult r;
       r.reason = Reason::kSuspended;
       done(r);
       return;
     }
-    if (const std::uint32_t reset = deny_.DeniedFor(key, QuotaStamp(plan), now_()); reset > 0) {
+    if (const std::uint32_t reset = deny_.DeniedFor(key, QuotaStamp(plan), now); reset > 0) {
       CheckResult r;
       r.reason = Reason::kQuotaExhausted;
       r.limit = plan.daily;
@@ -130,6 +131,9 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
       done(r);
       return;
     }
+    const bool plan_burst = burst.limit_from == PlanLimit::kBurst;
+    const std::uint32_t bucket = plan_burst ? plan.burst : burst.limit;
+    const double refill = plan_burst ? plan.refill : burst.refill_per_sec;
     // A flood over the merchant's capacity stops here, before the burst script: past it, each
     // refused call would cost Redis that script and the token's return.
     if (merchant != nullptr) {
@@ -138,19 +142,40 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
         return;
       }
     }
+    std::uint64_t mark;  // last of the local answers: a call it lets through must reach Redis
+    if (const auto over = deny_.TakeBurst(key, bucket, refill, cost, now, mark)) {
+      done(*over);
+      return;
+    }
+    const Rule* leased = LeaseOf(quota, plan);
+    const bool capacity = merchant != nullptr && (merchant->capacity != nullptr || merchant->reserve != nullptr);
+    if (leased == nullptr && !capacity) {  // nothing between burst and quota: one round trip decides both
+      strict_.CheckCustomer(burst, quota, plan, key, cost, id,
+                            [this, plan, key, bucket, refill, now, mark, done = std::move(done)](const CheckResult& r) {
+        if (r.reason == Reason::kRateLimited) {
+          deny_.DenyBurst(key, bucket, refill, now, r.tokens_m, mark);
+        } else {
+          Remember(key, plan, r);
+        }
+        done(RedisDown(r) ? PlanDown(plan) : r);
+      });
+      return;
+    }
     strict_.Check(burst, plan, key, cost, {},
-                  [this, &burst, &quota, plan, key, cost, id = std::move(id), merchant, done = std::move(done)](
-                      const CheckResult& b) mutable {
+                  [this, &burst, &quota, leased, capacity, plan, key, cost, id = std::move(id), merchant, bucket, refill,
+                   now, mark, done = std::move(done)](const CheckResult& b) mutable {
       if (RedisDown(b)) {  // no quota call: Redis is unlikely to answer it either
+        Remember(key, plan, b);
         done(PlanDown(plan));
         return;
       }
       if (!b.allowed) {
+        deny_.DenyBurst(key, bucket, refill, now, b.tokens_m, mark);
         done(b);
         return;
       }
-      if (merchant == nullptr || (merchant->capacity == nullptr && merchant->reserve == nullptr)) {
-        Quota(burst, quota, plan, std::move(key), cost, std::move(id), std::move(done));
+      if (!capacity) {
+        Quota(burst, quota, leased, plan, std::move(key), cost, std::move(id), std::move(done));
         return;
       }
       // The merchant's capacity, after the customer's own burst and before its quota, so a call it
@@ -159,37 +184,46 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
       // customer's next ones, so that is about one token per customer, instance and period. Return it
       // (a Redis call per denial) if a merchant's capacity is ever small next to its denials.
       Capacity(*merchant, plan.paid, cost,
-               [this, &burst, &quota, plan, key, cost, id = std::move(id), done = std::move(done)](
+               [this, &burst, &quota, leased, plan, key, cost, id = std::move(id), done = std::move(done)](
                    const CheckResult& c) mutable {
         if (!c.allowed) {
           strict_.GiveBack(burst, plan, key, cost);  // the burst token was taken
+          deny_.ForgetBurst(key);
           done(c);
           return;
         }
-        Quota(burst, quota, plan, std::move(key), cost, std::move(id), std::move(done));
+        Quota(burst, quota, leased, plan, std::move(key), cost, std::move(id), std::move(done));
       });
     });
   });
 }
 
-void CompositeCore::Quota(const Rule& burst, const Rule& quota, const Plan& plan, std::string key, std::uint32_t cost,
-                          std::string id, CheckCallback done) {
+void CompositeCore::Remember(std::string_view key, const Plan& plan, const CheckResult& r) {
+  // A replayed denial was decided under the plan of its first attempt, maybe not this one.
+  if (r.reason == Reason::kQuotaExhausted && !r.replayed) {
+    deny_.Deny(key, QuotaStamp(plan), now_(), r.reset_after_ms);
+  } else if (r.reason == Reason::kQuotaExhausted || RedisDown(r)) {
+    deny_.ForgetBurst(key);
+  }
+}
+
+// Monthly, boosted and topped-up quotas take the exact path: only the script sees the Redis clock
+// that ends a month, a boost or a top-up's period, or an anchored billing month (P5). shortcut: a
+// large plan of that kind pays a script per check; lease them per period if such plans become common.
+const Rule* CompositeCore::LeaseOf(const Rule& quota, const Plan& plan) {
+  const bool plain_daily = plan.period == QuotaPeriod::kDay && plan.boost == 0 && plan.topup == 0 && plan.anchor == 1;
+  if (quota_leases_ == nullptr || !quota.quota_auto || plan.daily < kLeasedQuotaFrom || !plain_daily) return nullptr;
+  return LeasedQuotaRule(quota, plan.daily);
+}
+
+void CompositeCore::Quota(const Rule& burst, const Rule& quota, const Rule* leased, const Plan& plan, std::string key,
+                          std::uint32_t cost, std::string id, CheckCallback done) {
   CheckCallback finish = [this, &burst, plan, key, cost, done = std::move(done)](const CheckResult& answer) {
     const CheckResult q = RedisDown(answer) ? PlanDown(plan) : answer;
     if (!q.allowed) strict_.GiveBack(burst, plan, key, cost);  // the burst token was taken
-    // A replayed denial was decided under the plan of its first attempt, maybe not this one.
-    if (q.reason == Reason::kQuotaExhausted && !q.replayed) {
-      deny_.Deny(key, QuotaStamp(plan), now_(), q.reset_after_ms);
-    }
+    Remember(key, plan, answer);
     done(q);
   };
-  // Monthly, boosted and topped-up quotas take the exact path: only the script sees the Redis clock
-  // that ends a month, a boost or a top-up's period, or an anchored billing month (P5). shortcut: a
-  // large plan of that kind pays a script per check; lease them per period if such plans become common.
-  const bool plain_daily = plan.period == QuotaPeriod::kDay && plan.boost == 0 && plan.topup == 0 && plan.anchor == 1;
-  const Rule* leased = quota_leases_ != nullptr && quota.quota_auto && plan.daily >= kLeasedQuotaFrom && plain_daily
-                           ? LeasedQuotaRule(quota, plan.daily)
-                           : nullptr;
   if (leased == nullptr) {
     strict_.Check(quota, plan, key, cost, id, std::move(finish));
     return;

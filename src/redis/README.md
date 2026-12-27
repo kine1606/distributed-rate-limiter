@@ -14,7 +14,7 @@ client library without touching the engines.
 | File | Contains | Week |
 | --- | --- | --- |
 | `spike/spike_cluster_pipeline.cc` | Throwaway program that proves the client works | 1 |
-| `redis_backend.h` | Interface: `Eval(rule, key, requested)` and `HGetAll(key)` | done |
+| `redis_backend.h` | Interface: `Eval(rule, key, requested)`, `EvalCustomer` (burst and quota in one round trip) and `HGetAll(key)` | done |
 | `keys.h` | Every Redis key (`RedisKey`, `PlanKey`) | done |
 | `redispp_backend.{h,cc}` | `RedisBackend` on redis-plus-plus `AsyncRedisCluster`; loads the scripts and their SHA1 (no separate registry was needed) | done |
 | fakes | `FakeBackend` / `ManualBackend` live in the engine tests that use them | done |

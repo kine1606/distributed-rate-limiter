@@ -20,6 +20,7 @@ That atomicity is the whole reason for using Lua instead of `GET` then `SET` fro
 | `quota.lua` v6 | ARGV 10: the anchor day (1 to 28) a monthly period and the billing month start, for billing from the subscription date; 1 is the calendar month. A counter's billing month never moves back | P5 | done |
 | `quota.lua` v5 | Billing totals of the UTC calendar month (`bm`, `bu` within the plan, `bo` billed overage), whatever the quota period; a month with billed overage is filed as `closed:m<month>` when the next begins, and its counter kept 35 days past it for `control/rlcontrol/billing.py` | P3 | done |
 | `dedupe` logic | Request ID: count a retried request once | 4 | done, inside `quota.lua` |
+| `customer.lua` | One API call of a customer in one round trip: `token_bucket.lua`, then `quota.lua`, and `return_lease.lua` when the quota denies. The backend puts those files in front of it as local functions (`CustomerScript`) | | done |
 | `return_lease.lua` | Give tokens back: a burst token after a quota denial (Week 4), unused leases on shutdown (Week 5) | 4 | done; shutdown use in Week 5 |
 | `fixed_window.lua` | Counter per epoch-aligned window; cheapest, up to 2x limit across an edge | 2 | done |
 | `sliding_window.lua` | Sliding window *counter* (current + weighted previous window), O(1) | 2 | done |
@@ -47,7 +48,12 @@ Cluster routing or makes results wrong under load.
 token_bucket.lua
   KEYS[1] = {cust:42}:burst:tb          (src/redis/keys.h builds every key)
   ARGV    = capacity, refill_per_sec, requested, ttl_ms
-  returns   { allowed 0|1, remaining, retry_after_ms }
+  returns   { allowed 0|1, remaining, retry_after_ms, milli-tokens left }
+
+customer.lua
+  KEYS    = the bucket key, then quota.lua's keys
+  ARGV    = token_bucket.lua's 4, then quota.lua's 10
+  returns   token_bucket.lua's 4 values when the burst denies, else quota.lua's 7
 
 fixed_window.lua / sliding_window.lua
   KEYS[1] = {user:42}:<rule>:fw   /   {user:42}:<rule>:sw

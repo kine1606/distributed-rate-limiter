@@ -24,13 +24,16 @@ using UsageObserver = std::function<void(std::string_view customer, Reason reaso
 // One API call of a customer (src/core/README.md, Week 4). A customer rule (burst_rule and
 // quota_rule set) is decided in this order, one plan read for all of it:
 //   1. suspended plan: deny, no script call
-//   2. deny cache hit: deny until the cached reset, no script call
+//   2. deny cache hit: deny until the cached reset, or until the burst bucket can hold the cost again;
+//      no script call
 //   3. burst: a denial answers at once and uses no quota
 //   4. the merchant's capacity (P3), if the call names a merchant that set one: its shared part,
 //      then for a plan with a fee its reserve; a denial answers kRateLimited, gives the burst token
 //      back and uses no quota
 //   5. daily quota under the plan's overage policy, deduplicated by request id; on a denial the
 //      burst token goes back and the denial is cached
+// Steps 3 and 5 are one script and one round trip (lua/customer.lua) unless something comes between or
+// after them: a merchant's capacity, or a leased quota.
 // When Redis cannot answer step 3 or 5 (or a quota lease refill), the plan's failure policy
 // decides: fail open admits the call as kUnverified, fail closed denies it as kUnavailable. A
 // merchant's capacity Redis cannot answer does not refuse. Every other rule goes to `inner` unchanged.
@@ -46,8 +49,8 @@ using UsageObserver = std::function<void(std::string_view customer, Reason reaso
 // shortcut: a leased check does not deduplicate request ids, so a retry within the plan counts
 // again; overage, which is billed, always goes the exact path.
 //
-// shortcut: burst goes through StrictCore (one Redis call), as LeasedCore already routes plan rules;
-// move it to a per-customer lease once the plan cache gives each customer's chunk size.
+// shortcut: the burst of a customer who is not over it costs a Redis call per check, alone when the
+// quota is leased; lease it per customer if large plans' burst scripts ever load a master.
 class CompositeCore final : public RateLimiterCore {
  public:
   // `strict`, `plans` and `deny` must outlive this core. `rules` is the whole table: a customer
@@ -61,8 +64,11 @@ class CompositeCore final : public RateLimiterCore {
 
  private:
   void Decide(const CheckRequest& request, CheckCallback done);  // everything after the check rate
-  void Quota(const Rule& burst, const Rule& quota, const Plan& plan, std::string key, std::uint32_t cost,
-             std::string id, CheckCallback done);
+  // `leased`: the lease rule the quota is taken from (LeaseOf), nullptr for the exact path.
+  void Quota(const Rule& burst, const Rule& quota, const Rule* leased, const Plan& plan, std::string key,
+             std::uint32_t cost, std::string id, CheckCallback done);
+  // What an answer that is not a burst denial says about the customer's next calls (deny_).
+  void Remember(std::string_view key, const Plan& plan, const CheckResult& r);
   // Answers allowed, or the denial of the capacity a plan may use.
   void Capacity(const MerchantLimits& m, bool paid, std::uint32_t cost, CheckCallback next);
   // The same denial from leases alone, when Redis said recently that the capacity a plan may use is
@@ -72,6 +78,7 @@ class CompositeCore final : public RateLimiterCore {
   // `cost` tokens of one of a merchant's buckets: from a lease when the engine leases, else exactly.
   void TakeMerchant(const Rule& rule, std::string_view merchant, std::uint32_t cost, CheckCallback done);
 
+  const Rule* LeaseOf(const Rule& quota, const Plan& plan);  // nullptr: this plan's quota is not leased
   // The quota rule with one plan's daily limit and a hard policy: what a lease of that plan's
   // counter refills with. One per (quota rule, daily limit), made on first use and never freed,
   // because leases refer to it; nullptr once all slots hold other limits (then the check is exact).

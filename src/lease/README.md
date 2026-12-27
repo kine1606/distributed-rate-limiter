@@ -104,6 +104,17 @@ Hint: store the reset time you got from Redis (`now + reset_after_ms`), not your
 midnight. Then the deny cache expires at the same moment as the Redis counter. The flood test in
 the evaluation measures how many Redis calls this saves; expect almost all of them.
 
+### A copy of the denied bucket (2026-12-27)
+
+A customer over its burst was refused by Redis on every attempt. `DenyBurst` now keeps a copy of the bucket
+Redis denied, and `TakeBurst` applies `token_bucket.lua`'s arithmetic to it.
+
+- **Calls let through take tokens from the copy.** Remembering only the retry time was not enough: a plan
+  with 2,000 tokens a second always has one back before Redis answers, so its whole flood still reached Redis.
+- **A denial that arrives late** still owes the calls sent after it: `mark` says which those are.
+- **The mutex stays.** With every check of a flood on one shard, all mutexes together took 0.7% of the server's
+  CPU (perf), and a lookup costs 24 ns; gRPC takes most of the rest.
+
 ## Hints
 
 - **Why `int64_t` tokens?** A CAS loop never lets tokens go negative, but if you later switch to

@@ -76,12 +76,12 @@ off, including the two clock reads per check.
 | `rl_check_latency_seconds` | histogram | `rule` | the service: call to answer |
 | `rl_rejected_total` | counter | `reason` (overload, invalid) | the service, before any engine |
 | `rl_in_flight` | gauge | | the in-flight bound |
-| `rl_redis_latency_seconds` | histogram | `call` (script, return, hgetall) | the Redis client: send to reply |
+| `rl_redis_latency_seconds` | histogram | `call` (script, return, customer, hgetall) | the Redis client: send to reply |
 | `rl_redis_errors_total` | counter | `kind` (timeout, reply, other) | the Redis client |
 | `rl_breaker_state` | gauge | | 0 closed, 1 half-open, 2 open |
 | `rl_lease_waits_total`, `rl_lease_refills_total` | counter | | `LeasedCore` (hit ratio = 1 - waits / leased checks) |
 | `rl_plan_cache_reads_total` | counter | | plan reads sent to Redis: the cache misses |
-| `rl_deny_cache_hits_total` | counter | | checks denied with no Redis call |
+| `rl_deny_cache_hits_total` | counter | | checks denied with no Redis call, for quota or for burst |
 | `rl_usage_dropped_total` | counter | | usage events lost |
 
 Not exported: a `plan` label (the plan's name is not kept after parsing, and per-plan answers are in

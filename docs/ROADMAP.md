@@ -280,7 +280,8 @@ About 16.5 h.
 - [x] Noisy-neighbour test (1.5 h, Should): other tenants' p99 with and without one flooding tenant.
       Done 2026-10-23 (`tests/eval/noisy_neighbour.sh`): an over-quota flood costs Redis nothing (others'
       p99 4.5 to 14.4 ms, shared CPU); an over-burst flood within quota costs a Redis script per call
-      (others' p99 31 ms). Local burst denial is future work. `docs/thesis/evidence/noisy_neighbour_2026-10-23.md`.
+      (others' p99 31 ms). `docs/thesis/evidence/noisy_neighbour_2026-10-23.md`. Closed 2026-12-27: refused
+      locally, and burst and quota share one round trip (`docs/thesis/evidence/customer_path_2026-12-27.md`).
 - [x] Nov 22: feature freeze, tag `v1.0`. See [EVALUATION.md](EVALUATION.md).
       Done 2026-10-23: `v1.0` tags the commit that closes Week 6. From here, only fixes and measured
       performance changes.

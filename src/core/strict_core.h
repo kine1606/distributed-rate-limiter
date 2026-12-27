@@ -59,6 +59,18 @@ class StrictCore final : public RateLimiterCore {
     Ask(rule, WithPlan(rule, plan), key, cost, request_id, std::move(done));
   }
 
+  // One call of a customer: the `burst` rule, then the `quota` rule (both must outlive the answer), in one
+  // round trip. A burst denial answers kRateLimited; a quota denial has given the burst tokens back.
+  void CheckCustomer(const Rule& burst, const Rule& quota, const Plan& plan, std::string_view key, std::uint32_t cost,
+                     std::string_view request_id, CheckCallback done) {
+    const Rule b = WithPlan(burst, plan), q = WithPlan(quota, plan);
+    redis_.EvalCustomer(b, q, key, cost, request_id,
+                        [&burst, &quota, burst_limit = b.limit, quota_limit = q.limit, done = std::move(done)](
+                            const ScriptResult& s) {
+      done(s.burst_denied ? Answer(burst, burst_limit, s) : Answer(quota, quota_limit, s));
+    });
+  }
+
   // Gives `tokens` back to the customer's bucket of the token-bucket `rule`: CompositeCore, after the
   // quota denied a request whose burst token was already taken. Best effort: if it fails, the bucket
   // is short by `tokens` until it refills.
@@ -87,26 +99,28 @@ class StrictCore final : public RateLimiterCore {
     return numbers;
   }
 
+  static CheckResult Answer(const Rule& rule, std::uint32_t limit, const ScriptResult& s) {
+    if (s.redis_error) return RedisDownResult(rule);
+    CheckResult r;
+    r.allowed = s.allowed;
+    if (!s.allowed) r.reason = rule.algorithm == Algorithm::kQuota ? Reason::kQuotaExhausted : Reason::kRateLimited;
+    if (s.overage) r.reason = Reason::kOverage;
+    r.limit = s.limit != 0 ? s.limit : limit;  // a quota reports its limit in force, a boost included
+    r.remaining = s.remaining;
+    r.retry_after_ms = s.retry_after_ms;
+    r.reset_after_ms = s.reset_after_ms;
+    r.replayed = s.replayed;
+    r.tokens_m = s.tokens_m;
+    return r;
+  }
+
   // `numbers` is `rule`, or a copy with the plan's limits filled in. Eval copies both, the key and
   // the request id before returning.
   void Ask(const Rule& rule, const Rule& numbers, std::string_view key, std::uint32_t cost,
            std::string_view request_id, CheckCallback done) {
     redis_.Eval(numbers, key, cost, request_id,
                 [&rule, limit = numbers.limit, done = std::move(done)](const ScriptResult& s) {
-      if (s.redis_error) {
-        done(RedisDownResult(rule));
-        return;
-      }
-      CheckResult r;
-      r.allowed = s.allowed;
-      if (!s.allowed) r.reason = rule.algorithm == Algorithm::kQuota ? Reason::kQuotaExhausted : Reason::kRateLimited;
-      if (s.overage) r.reason = Reason::kOverage;
-      r.limit = s.limit != 0 ? s.limit : limit;  // a quota reports its limit in force, a boost included
-      r.remaining = s.remaining;
-      r.retry_after_ms = s.retry_after_ms;
-      r.reset_after_ms = s.reset_after_ms;
-      r.replayed = s.replayed;
-      done(r);
+      done(Answer(rule, limit, s));
     });
   }
 

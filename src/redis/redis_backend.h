@@ -24,6 +24,8 @@ struct ScriptResult {
   bool overage{false};              // quota only: admitted as billed overage (cap policy)
   bool replayed{false};             // quota only: a retried request ID's stored answer, not counted again
   std::uint32_t limit{0};           // quota only: the limit in force, a boost included; 0 = not reported
+  std::int64_t tokens_m{0};         // token bucket only: thousandths of a token left
+  bool burst_denied{false};         // EvalCustomer only: the burst denied, so the quota was not asked
 };
 
 using ScriptCallback = std::function<void(const ScriptResult&)>;
@@ -57,6 +59,26 @@ class RedisBackend {
   // get the stored answer instead of being counted again. Other algorithms ignore it.
   virtual void Eval(const Rule& rule, std::string_view key, std::uint32_t requested, std::string_view request_id,
                     ScriptCallback done) = 0;
+
+  // One API call of a customer: the token bucket `burst`, then, if it admits, the `quota` rule, whose
+  // denial gives the burst tokens back. One atomic script and round trip (lua/customer.lua) where the
+  // backend has it; this default asks for the same steps one after the other.
+  virtual void EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost,
+                            std::string_view request_id, ScriptCallback done) {
+    Eval(burst, key, cost, [this, burst, quota, key = std::string(key), cost, id = std::string(request_id),
+                            done = std::move(done)](const ScriptResult& b) {
+      if (b.redis_error || !b.allowed) {
+        ScriptResult r = b;
+        r.burst_denied = !b.redis_error;
+        done(r);
+        return;
+      }
+      Eval(quota, key, cost, id, [this, burst, key, cost, done](const ScriptResult& q) {
+        if (!q.redis_error && !q.allowed) Return(burst, key, cost, [](const ScriptResult&) {});
+        done(q);
+      });
+    });
+  }
 
   // Gives `tokens` back to the token bucket of `rule` and `key`, never above its capacity
   // (lua/return_lease.lua). Best effort; a backend that cannot do it answers redis_error.

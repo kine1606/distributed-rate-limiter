@@ -13,6 +13,10 @@ Activity and sequence diagrams of the service, drawn with [Archify](https://gith
 the source at commit `4fc8dcd` (branch `feat/merchants`). Each box links to the files and lines it
 describes. Open a page in a browser; nothing needs installing.
 
+Changed since that commit: a customer's burst and quota are now one script call (`lua/customer.lua`) unless a
+merchant's capacity or a leased quota comes in, and a customer over its burst is refused locally. The two
+check diagrams still show separate burst and quota calls.
+
 ## Activity diagrams
 
 | Diagram | What it shows |

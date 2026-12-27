@@ -58,9 +58,9 @@ instance reached 400,187 checks/s (5.10).
 **What the numbers say about the design:**
 - **Leases pay where keys repeat:** 1.7 times strict on Zipf keys, 5.2 times on one hot key, and
   nothing when keys are spread so thin that each is seen once (5.6).
-- **The cached-plan full Pay check makes two Redis round trips.** Their cost matters for latency and
-  for sizing Redis as traffic grows. The November baseline established a 5,000 checks/s operating
-  point on a shared VM.
+- **The full Pay check made two Redis round trips when it was measured.** Their cost matters for latency
+  and for sizing Redis as traffic grows. The November baseline established a 5,000 checks/s operating
+  point on a shared VM. Since December one script does both (3.2.2, `evidence/customer_path_2026-12-27.md`).
 
 ## 6.2 Limitations
 
@@ -86,13 +86,15 @@ instance reached 400,187 checks/s (5.10).
   for auditing that risk in future runs.
 - **Plans configured to fail open allow uncounted requests** while Redis cannot answer. The limiter
   marks those decisions `UNVERIFIED`.
-- **Burst checks are not deduplicated,** and an over-burst flood within quota costs a Redis call per
-  attempt, which slowed other tenants on the same master (5.8).
+- **Burst checks are not deduplicated.** A retry is still traffic.
+- **A flood over the burst costs Redis more with more instances.** Each instance keeps its own copy of
+  the denied bucket and asks for the calls that copy could admit (3.6.1).
 - **Plan reads grow with instances times customers,** and leases are never evicted.
 
 **Merchants:**
-- **A flood over one customer's burst still costs Redis,** with merchants as without. It slowed another
-  merchant's checks until the operator set the flooding merchant's check rate (5.12).
+- **A flood over one customer's burst cost Redis a call per attempt** in the merchant tests, and slowed
+  another merchant's checks until the operator set the flooding merchant's check rate (5.12). Such calls
+  are now refused on the instance; the merchant tests were not repeated.
 - **The reserve guarantees paying customers its own share, not their whole demand.** Beyond it, their
   calls compete with Free calls for the shared part.
 - **The portal shows admitted calls only.** Refusals are not counted per merchant.
@@ -116,8 +118,8 @@ instance reached 400,187 checks/s (5.10).
   with counters and invoice totals after primary promotion, including a run with measured replica
   lag. Record requests that exhausted retries and `UNVERIFIED` decisions separately. The reconciliation
   should report any missing acknowledged usage by request ID where the logs support it.
-- **Lease the burst limit per customer, or deny locally until Redis's retry time.** This closes the
-  noisy-neighbour gap and moves most customer checks to the leased path.
+- **Lease the burst limit per customer.** Over-burst floods are already refused locally; a lease would
+  also move the admitted checks of large plans off Redis.
 - **Route each customer to one instance** (consistent hashing in the gateway). Plan reads would fall
   from N × A to A per cache lifetime, and the customer's lease bound from N × C to C.
 - **Batch at the gateway.** `CheckBatch` raised one instance's throughput 5.5 times, since gRPC's

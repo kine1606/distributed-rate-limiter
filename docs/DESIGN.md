@@ -171,13 +171,16 @@ the active customers, not every customer ever seen.
 in this order:
 
 1. **Suspended plan:** `SUSPENDED` (HTTP 403), no script call.
-2. **Deny cache hit:** `QUOTA_EXHAUSTED` with the cached reset, no script call.
+2. **Deny cache hit:** `QUOTA_EXHAUSTED` with the cached reset, or `RATE_LIMITED` while the local copy
+   of the burst bucket cannot cover the cost; no script call.
 3. **Burst:** a denial answers `RATE_LIMITED` at once and uses no quota.
 4. **Daily quota** under the plan's overage policy. On a denial the burst token goes back
    (`lua/return_lease.lua`) and the denial is cached.
 
-Burst goes first because a request refused for burst must not consume daily quota, and because it
-becomes a local check once burst is leased per customer (with the plan cache). The give-back matters:
+Steps 3 and 4 are one atomic script and one round trip (`lua/customer.lua`, which calls the three
+scripts above), except when something comes between them: a merchant's capacity, or a leased quota.
+
+Burst goes first because a request refused for burst must not consume daily quota. The give-back matters:
 without it an over-quota customer drains their own burst bucket and later sees `RATE_LIMITED`
 instead of the true reason.
 
@@ -200,6 +203,20 @@ Redis counter does. Each entry also keeps a stamp of the plan's quota terms (dai
 A check under a different plan ignores and drops the entry, so an upgrade lifts the denial on the
 very next request, without trusting plan-change messages to arrive. With the plan cache, a denied
 customer costs no Redis call at all until the reset or a plan change.
+
+**Local burst denial** (same file). When Redis denies a burst, `token_bucket.lua` also returns what the
+bucket held, to a thousandth of a token, and the instance keeps a copy that refills at the plan's rate.
+A check the copy cannot cover is refused here, with the answer Redis would give. One it can cover takes
+its tokens from the copy and goes to Redis, which decides. So a flood costs Redis the calls the bucket
+could admit, not one per attempt.
+
+- *Never looser:* the copy only refuses. Every admitted call was admitted by Redis.
+- *Stricter by a round trip at most:* other instances only take tokens, so the copy holds at least what
+  Redis does, except for a token that a call in flight gives back. A call that did not keep its tokens
+  (quota or capacity refused it, or Redis did not answer) drops the copy.
+- *During an outage* a customer already over its burst stays refused until the copy could cover a call;
+  then the plan's failure policy applies as before.
+- *A plan change* with another burst or refill drops the copy on the next check, message or not.
 
 **Request ID deduplication.** A non-empty `request_id` makes `quota.lua` store its answer under
 `{cust:42}:daily_quota:req:<id>` for 5 minutes, with the same hash tag as the counter, so one atomic
@@ -367,7 +384,7 @@ daily quota of 200, where C would be 20), or when exactness is a product promise
 | --- | --- | --- | --- |
 | Redis master down | calls fail (refused or 50 ms timeout); the breaker of each slot group (64 groups of 256 slots) opens after 20 in a row | only the dead master's slots: leases serve; then the plan decides: paid fail open (`UNVERIFIED`, not billed), Free and unknown fail closed (`UNAVAILABLE`, retry in 1 s); plans keep their last value (stale if error) | replica promoted after node timeout; the next call is re-routed; breaker probes close. Measured: 4 to 5 s, a third of the customers affected (`docs/thesis/evidence/week5_gate_2026-10-21.md`). Run Redis with `cluster-require-full-coverage no`: with the default, every node answers `CLUSTERDOWN` until the promotion |
 | Redis slow (above 50 ms) or silent | a 50 ms deadline per attempt (the client's own timeout is per connection idle time and misses a master that answers everything late); breaker when 20 in a row | timed-out calls that cannot loosen a limit (plan reads, token-bucket scripts; never quota) are retried twice (jittered); then as master down. Measured: one master +80 ms or silent, its third of the customers get their policy at p99 under 4 ms (`docs/thesis/evidence/faults_2026-10-23.md`) | breaker probes close it when replies come back in time: within 1 s |
-| Redis slow (below 50 ms) | latency | answers stay exact; +20 ms on every master: customer checks +40 ms (two round trips), leased checks unchanged | automatic |
+| Redis slow (below 50 ms) | latency | answers stay exact; +20 ms on every master: customer checks +40 ms when measured, with two round trips (one since 2026-12-27, so about +20 ms, not re-measured), leased checks unchanged | automatic |
 | Connections dropped | connection error | calls in flight at that moment get their policy (1 to 6 per kill); the plan-change subscription is back in 0.5 s and drops every cached plan | automatic reconnect |
 | `NOSCRIPT` after failover | error reply | `EVAL` with source once, then `EVALSHA` | automatic |
 | `MOVED` / `ASK` | redirect reply | plan reads (routed by redis++): followed. A script that meets `MOVED` or a lost node is sent once more after a routed command refreshes the slot map (not a quota script after a lost connection: it may have run); `rl_redis_reroutes_total` counts them. An error reply does not feed the breaker | automatic |
@@ -377,7 +394,7 @@ daily quota of 200, where C would be 20), or when exactness is a product promise
 | Limiter stopped (SIGTERM) | signal | health `NOT_SERVING`, drain up to 5 s, unused leased tokens returned (`return_lease.lua`), usage flushed | none needed |
 | Limiter crash with leased tokens | | tokens lost (stricter, never looser) | none needed |
 | Missed plan-change message | | old plan until cache TTL | TTL expiry |
-| One tenant floods over its burst, within quota | none | each attempt runs the burst script in Redis: one tenant at 20,000/s took other tenants' p99 from 4.5 to 31 ms (answers still right). An over-quota flood costs Redis nothing (deny cache) | not built: deny locally until Redis's retry time, as leases do (`docs/thesis/evidence/noisy_neighbour_2026-10-23.md`) |
+| One tenant floods over its burst or its quota | the deny cache | refused on the instance; over burst, Redis sees only the calls the bucket could admit. Before the local burst denial, one tenant at 20,000/s took other tenants' p99 from 4.5 to 31 ms (`docs/thesis/evidence/noisy_neighbour_2026-10-23.md`; after: `docs/thesis/evidence/customer_path_2026-12-27.md`) | when the bucket refills, the quota resets or the plan changes |
 | Bad rules file on reload (SIGHUP) | `LoadRules` fails | logged; the old rules stay live, no call is affected | fix the file, send SIGHUP again |
 
 ## 9. Capacity math for 1M checks/s (Week 2 estimate, Week 8 final)
@@ -470,10 +487,8 @@ settings (jemalloc, LTO, a larger glibc thread cache) were measured within noise
   (`docs/thesis/evidence/matrix_2026-10-24.md`).
 - **Burst checks are not deduplicated.** A retry takes another burst token; only the quota uses
   request ids.
-- **An over-burst flood within quota costs a Redis call per attempt,** and slows other tenants on the
-  same master (section 8).
-  - *Future work:* deny locally until Redis's retry time, as the deny cache does for quotas, or lease
-    the burst limit per customer.
+- **A flood spread over many instances costs Redis more.** Each instance keeps its own copy of a denied
+  bucket, so each asks for the tokens the bucket could admit.
 - **Plan reads grow with instances × customers,** because every instance has its own plan cache.
   - *Future work:* a gateway that sends each customer to one instance (consistent hashing) would cut
     the reads, and would also tighten that customer's lease bound from N × C to C.

@@ -24,6 +24,10 @@ class ShardedBackend final : public RedisBackend {
             ScriptCallback done) override {
     Of(key).Eval(rule, key, requested, request_id, std::move(done));
   }
+  void EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost,
+                    std::string_view request_id, ScriptCallback done) override {
+    Of(key).EvalCustomer(burst, quota, key, cost, request_id, std::move(done));
+  }
   void Return(const Rule& rule, std::string_view key, std::uint32_t tokens, ScriptCallback done) override {
     Of(key).Return(rule, key, tokens, std::move(done));
   }

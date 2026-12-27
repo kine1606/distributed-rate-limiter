@@ -126,6 +126,17 @@ Hint: the plan doc also allows the gateway to send quota and burst as two entrie
 `CheckBatch`. `CompositeCore` is the server-side version of the same idea, so the gateway only
 sends one `Check`. Which one you expose is your proto v1 decision; implement the one you chose.
 
+## Fewer trips to Redis (2026-12-27)
+
+- **Burst and quota in one call:** `StrictCore::CheckCustomer` runs both in `lua/customer.lua`. A merchant's
+  capacity has to be taken between the two, and a leased quota needs only the burst, so those checks still
+  run the scripts one by one. Like a quota script, the combined one is never retried after a timeout.
+- **A burst denial is remembered:** `DenyCache::TakeBurst` refuses the next calls until the bucket could
+  cover them ([src/lease](../lease/README.md#a-copy-of-the-denied-bucket-2026-12-27)). It is the last of the local
+  answers, because a call it lets through has taken tokens from the copy and must reach Redis.
+
+Measured: `docs/thesis/evidence/customer_path_2026-12-27.md`.
+
 ## A merchant's limits (Phase 2, P3)
 
 A call that names its merchant (`CheckRequest::merchant`, tenancy on) passes that merchant's limits,

@@ -38,11 +38,13 @@ and paths shown in code spans are relative to the repository root.
   service. With `RL_TENANCY=merchants`, it resolves `x-api-key` against `src/server/merchants.h`
   and namespaces the customer as `<merchant>|<customer>`.
 - `CompositeCore` applies the merchant's check limit, customer suspension and cached denial,
-  burst, merchant capacity and quota in that order. The capacity reserve is for plans with a
+  burst, merchant capacity and quota in that order. Burst and quota share one script
+  (`lua/customer.lua`) unless a capacity or a leased quota comes in. `DenyCache` also refuses a
+  customer over its burst from a local copy of the bucket. The capacity reserve is for plans with a
   fee. `StrictCore` checks Redis directly and `LeasedCore` refills local tokens in chunks with
   a bounded over-admission of N × C for leased rules under the stated clock assumptions. Large
   plain daily quotas can use leases. Monthly, boosted and topped-up plans use the exact path.
-- `src/redis/redis_backend.h` exposes `Eval`, `Return` and `HGetAll`. The production stack uses
+- `src/redis/redis_backend.h` exposes `Eval`, `EvalCustomer`, `Return` and `HGetAll`. The production stack uses
   the resilient backend for deadlines, retries and circuit breakers, then the optional batcher,
   sharded clients and the redis-plus-plus backend.
 - Keep `src/redis/keys.h`, `src/plan/plan.h` and `control/rlcontrol/store.py` aligned. Related

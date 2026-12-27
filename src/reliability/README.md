@@ -85,7 +85,8 @@ inline CheckResult ApplyFailurePolicy(const Plan& p) {
 - Retries only where a repeat cannot loosen a limit, because a timed-out script may have run: plan
   reads, token-bucket and window scripts (a repeat takes one more token: stricter). Quota scripts
   are never retried: a repeat counts twice, or with a request id comes back `replayed` and the
-  admitted call is never recorded for billing (found by the code review). Token returns neither.
+  admitted call is never recorded for billing (found by the code review). Token returns neither, nor a
+  customer's combined burst and quota script (`EvalCustomer`), which counts the quota.
 - There is one breaker per group of 256 hash slots (`slot_breakers.h`): one breaker for the whole
   cluster opened for every customer when a master died (Week 5 gate). A dead master's calls fail by
   their deadline (50 ms) or at once when the connection is refused. An error reply (`MOVED`, a script error) is not a failure: Redis

@@ -9,10 +9,13 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "redis/redispp_backend.h"
 
 namespace {
 
@@ -51,8 +54,8 @@ class LuaTest : public ::testing::Test {
     return_sha_ = Load(std::string(RL_SOURCE_DIR) + "/lua/return_lease.lua");
   }
 
-  std::string Load(const std::string& path) {
-    std::string src = ReadFile(path);
+  std::string Load(const std::string& path) { return LoadSource(ReadFile(path), path); }
+  std::string LoadSource(const std::string& src, const std::string& path) {
     auto* r = static_cast<redisReply*>(redisCommand(ctx_.get(), "SCRIPT LOAD %b", src.data(), src.size()));
     EXPECT_TRUE(r && r->type == REDIS_REPLY_STRING) << path;
     std::string sha = r ? r->str : "";
@@ -823,6 +826,53 @@ TEST_F(LuaTest, SlidingWindowRetryAfterWhenPreviousWindowIsInTheWay) {
   for (int i = 0; i < 5; ++i) SW(k, 5, 1000);
   SleepPastNextBoundary(1000, 20);
   ExpectRetryAfter(k);  // current window empty; waits for the previous one to decay
+}
+
+// lua/customer.lua decides burst and quota in one call. Random calls, retried request ids included, must
+// get the answers of the scripts it is made of, called in turn as CompositeCore did before, and leave the
+// same state. The bucket never refills here, so the answers do not depend on when each side ran.
+TEST_F(LuaTest, CustomerScriptDecidesAsItsScriptsInTurn) {
+  const std::string sha = LoadSource(ratelimiter::CustomerScript(std::string(RL_SOURCE_DIR) + "/lua"), "customer.lua");
+  std::mt19937 rng(20261227);
+  const auto pick = [&rng](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+  int burst_denied = 0, quota_denied = 0, replayed = 0, overage = 0;
+  for (int round = 0; round < 60; ++round) {
+    const std::string one = "{one" + std::to_string(round) + "}:", two = "{two" + std::to_string(round) + "}:";
+    for (const auto& c : {one, two}) {
+      for (const char* k : {"b", "q"}) Del(c + k);
+      for (int id = 0; id < 8; ++id) Del(c + "r" + std::to_string(id));
+    }
+    const std::string cap = std::to_string(pick(5, 40)), limit = std::to_string(pick(3, 20)), extra = std::to_string(pick(0, 5));
+    const std::string policy = std::vector<std::string>{"hard", "grace", "cap"}[static_cast<std::size_t>(pick(0, 2))];
+    for (int i = 0; i < 40; ++i) {
+      SCOPED_TRACE("round " + std::to_string(round) + " call " + std::to_string(i));
+      const std::string cost = std::to_string(pick(1, 4)), id = pick(0, 1) ? "r" + std::to_string(pick(0, 7)) : "";
+      const std::vector<std::string> bucket{cap, "0", cost, "60000"}, quota{limit, cost, policy, extra, "day", "0", "0", "0", "", "1"};
+      std::vector<std::string> keys{one + "b", one + "q"}, args = bucket, quota_keys{two + "q"};
+      args.insert(args.end(), quota.begin(), quota.end());
+      if (!id.empty()) {
+        keys.push_back(one + id);
+        quota_keys.push_back(two + id);
+      }
+      Reply got = RunKeys(sha, keys, args);
+      ASSERT_FALSE(got.error) << got.err;
+      Reply want = Run(tb_sha_, two + "b", bucket);
+      if (want.ints[0] == 1) {
+        want = RunKeys(quota_sha_, quota_keys, quota);
+        if (want.ints[0] == 0) Run(return_sha_, two + "b", {cap, cost});
+        got.ints[3] = want.ints[3] = 0;  // the time to midnight: the two calls are a moment apart
+        quota_denied += want.ints[0] == 0;
+        overage += want.ints[4] == 1;
+        replayed += want.ints[5] == 1;
+      } else {
+        ++burst_denied;
+      }
+      ASSERT_EQ(got.ints, want.ints);
+      ASSERT_EQ(HGet(one + "b", "tokens"), HGet(two + "b", "tokens"));
+      for (const char* f : {"used", "overage_used", "alerts", "bu", "bo"}) ASSERT_EQ(HGet(one + "q", f), HGet(two + "q", f)) << f;
+    }
+  }
+  for (const int seen : {burst_denied, quota_denied, replayed, overage}) EXPECT_GT(seen, 20);  // every branch was taken
 }
 
 }  // namespace

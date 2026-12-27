@@ -276,8 +276,8 @@ Other tenants ran at 5,000 checks a second while one tenant sent 20,000 a second
 
 The others' answers stayed correct in every run.
 - **Over quota:** the flood cost Redis nothing; the latency rise is shared CPU on the laptop.
-- **Over burst:** each call ran the burst script, and that is the isolation gap the design leaves
-  open (3.6.1).
+- **Over burst:** each call ran the burst script. This was the isolation gap of the measured version;
+  such a call is now refused on the instance (3.6.1, `evidence/customer_path_2026-12-27.md`).
 
 ## 5.9 Ablation (evaluation test 10)
 

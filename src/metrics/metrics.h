@@ -58,9 +58,9 @@ class Histogram {
 
 // What the Redis client measures: latency per kind of call, and errors by kind (RedisPPBackend).
 struct RedisMetrics {
-  // Indexed like the backend's scripts: the four algorithms, then token returns, then plan reads.
-  static constexpr std::array<std::string_view, 6> kCall{"token_bucket", "sliding_window", "fixed_window",
-                                                         "quota",        "return",         "hgetall"};
+  // Indexed like the backend's scripts: the four algorithms, token returns and customer checks, then plan reads.
+  static constexpr std::array<std::string_view, 7> kCall{"token_bucket", "sliding_window", "fixed_window", "quota",
+                                                         "return",       "customer",       "hgetall"};
   std::array<Histogram, kCall.size()> latency;
   Counter timeouts, reply_errors, other_errors;
   Counter reroutes;  // scripts sent again after MOVED or a lost node (a failover)

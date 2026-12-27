@@ -5,7 +5,7 @@
 -- ARGV[2]  refill_per_sec, whole tokens per second
 -- ARGV[3]  requested tokens (1 for a direct check, a chunk for a lease refill)
 -- ARGV[4]  ttl_ms for PEXPIRE (idle buckets disappear on their own)
--- Returns: { allowed (0|1), remaining, retry_after_ms }
+-- Returns: { allowed (0|1), remaining, retry_after_ms, milli-tokens left (rounded up) }
 --
 -- Why TIME inside the script: every limiter instance sees the same clock (Redis's),
 -- so skew between instances cannot corrupt state. Redis 7 replicates script effects,
@@ -55,4 +55,4 @@ end
 redis.call('HSET', KEYS[1], 'tokens', tokens, 'last_refill_ms', now_ms)
 redis.call('PEXPIRE', KEYS[1], ttl_ms)
 
-return { allowed, math.floor(tokens / 1000), retry_after }
+return { allowed, math.floor(tokens / 1000), retry_after, math.ceil(tokens) }

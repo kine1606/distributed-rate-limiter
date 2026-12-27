@@ -115,7 +115,8 @@ that the quota binds. Each cell: request ids allowed / Redis `used` / usage even
 - **Measured (2026-10-23, 3 runs, `docs/thesis/evidence/noisy_neighbour_2026-10-23.md`):** others at
   5,000/s, one tenant at 20,000/s. Over quota: the others' p99 went from 4.5 to 14.4 ms (shared CPU),
   with no extra Redis call. Over burst within quota: 31.4 ms, because each call runs the burst script
-  (Redis 3,319 to 25,233 calls/s on that master). Every answer to the others was correct.
+  (Redis 3,319 to 25,233 calls/s on that master). Every answer to the others was correct. Since
+  2026-12-27 such a call is refused locally (`docs/thesis/evidence/customer_path_2026-12-27.md`).
 
 ### Capped merchant flood trace
 

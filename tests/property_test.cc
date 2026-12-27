@@ -208,6 +208,7 @@ class ScriptRedis final : public RedisBackend {
     const double full_after_ms = rate > 0 ? rule.limit / rate * 1000.0 : static_cast<double>(kDayMs);
     buckets_[rule.name + "|" + key] = {tokens, now, now + static_cast<std::int64_t>(std::ceil(full_after_ms)) + 1000};
     r.remaining = static_cast<std::uint32_t>(std::floor(tokens / 1000));
+    r.tokens_m = static_cast<std::int64_t>(std::ceil(tokens));
     return r;
   }
 
@@ -334,7 +335,10 @@ class Model {
   std::map<std::string, std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>>> billed;
 
   // A plan-change message arrived (only with the plan cache, as PlanListener does it).
-  void Announce(const std::string& c) { denial_.erase(c); }
+  void Announce(const std::string& c) {
+    denial_.erase(c);
+    over_burst_.erase(c);
+  }
 
   CheckResult Check(const std::string& c, std::uint32_t cost, const std::string& id) {
     const CheckResult r = Decide(c, cost, id);
@@ -380,6 +384,15 @@ class Model {
     return r;
   }
 
+  static CheckResult OverBurst(const ModelPlan& p, double tokens_m, std::uint32_t cost) {
+    CheckResult r;
+    r.reason = Reason::kRateLimited;
+    r.limit = p.burst;
+    r.remaining = static_cast<std::uint32_t>(std::floor(tokens_m / 1000));
+    r.retry_after_ms = cost <= p.burst ? static_cast<std::uint32_t>(std::ceil((cost * 1000.0 - tokens_m) / p.refill)) : 0;
+    return r;
+  }
+
   CheckResult Decide(const std::string& c, std::uint32_t cost, const std::string& id) {
     const std::int64_t now = NowMs();
     // The plan: read from Redis; during an outage the last one read, if the cache keeps one.
@@ -409,7 +422,23 @@ class Model {
       }
       denial_.erase(it);
     }
-    if (down) return Unreachable(plan);
+    // A customer Redis denied for burst stays denied, by this instance alone, until its bucket holds the
+    // cost: an outage does not lift that, and a call refused so does not touch the bucket (after a plan
+    // change, the time since the last call Redis saw refills at the new rate). A full bucket or other
+    // burst terms end it, and so does the first call Redis cannot answer.
+    if (const auto over = over_burst_.find(c); over != over_burst_.end()) {
+      const Bucket& left = bucket_.at(c);
+      const double now_m = left.tokens_m + static_cast<double>(now - left.last_ms) * plan.refill;
+      if (over->second != std::pair{plan.burst, plan.refill} || now_m >= plan.burst * 1000.0) {
+        over_burst_.erase(over);
+      } else if (now_m < cost * 1000.0) {
+        return OverBurst(plan, now_m, cost);
+      }
+    }
+    if (down) {
+      over_burst_.erase(c);
+      return Unreachable(plan);
+    }
     // 3. Burst: a token bucket of plan.burst tokens refilled at plan.refill a second, in
     // thousandths. An idle bucket is forgotten once it would be full again (+1 s) and restarts full.
     const double cap_m = plan.burst * 1000.0, rate = plan.refill;
@@ -420,12 +449,8 @@ class Model {
     b->second.last_ms = now;
     b->second.expires_ms = now + static_cast<std::int64_t>(std::ceil(plan.burst / rate * 1000.0)) + 1000;
     if (cost * 1000.0 > tokens) {
-      CheckResult r;
-      r.reason = Reason::kRateLimited;
-      r.limit = plan.burst;
-      r.remaining = static_cast<std::uint32_t>(std::floor(tokens / 1000));
-      r.retry_after_ms = cost * 1000.0 <= cap_m ? static_cast<std::uint32_t>(std::ceil((cost * 1000.0 - tokens) / rate)) : 0;
-      return r;
+      over_burst_[c] = {plan.burst, plan.refill};
+      return OverBurst(plan, tokens, cost);
     }
     tokens -= cost * 1000.0;
     // 4. The quota of the current period (a UTC day, or a UTC calendar month) under the plan's overage
@@ -489,6 +514,7 @@ class Model {
       r.retry_after_ms = r.reset_after_ms;
       tokens = std::min(cap_m, tokens + cost * 1000.0);  // the burst token goes back
       if (!r.replayed) denial_[c] = {now + r.reset_after_ms, Terms(plan)};
+      over_burst_.erase(c);
     }
     return r;
   }
@@ -499,6 +525,7 @@ class Model {
   std::map<std::string, Counter> counters_;
   std::map<std::string, Answer> answers_;
   std::map<std::string, Denial> denial_;
+  std::map<std::string, std::pair<std::uint32_t, std::uint32_t>> over_burst_;  // last denied for burst: the bucket's numbers
 };
 
 // ---- Histories ----

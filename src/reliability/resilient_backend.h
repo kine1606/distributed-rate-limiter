@@ -61,6 +61,8 @@ class ResilientBackend final : public RedisBackend {
   using RedisBackend::Eval;
   void Eval(const Rule& rule, std::string_view key, std::uint32_t requested, std::string_view request_id,
             ScriptCallback done) override;
+  void EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost,
+                    std::string_view request_id, ScriptCallback done) override;
   void Return(const Rule& rule, std::string_view key, std::uint32_t tokens, ScriptCallback done) override;
   void HGetAll(std::string key, HashCallback done) override;
 

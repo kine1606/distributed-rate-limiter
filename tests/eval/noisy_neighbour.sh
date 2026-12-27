@@ -5,8 +5,8 @@
 # sends 20,000 calls a second (open loop, one key) from 1 s before the others start:
 #   none        no noisy tenant (the baseline)
 #   over_quota  a tenant out of daily quota: the deny cache answers it, no Redis call
-#   over_burst  a tenant within quota but far over its burst (20 a second): each call runs the
-#               burst script in Redis, which denies it
+#   over_burst  a tenant within quota but far over its burst (20 a second): refused from the local copy
+#               of its bucket (until 2026-12-27 each call ran the burst script in Redis)
 # Also recorded: the noisy tenant's Redis calls a second, from INFO commandstats of its master.
 # FLUSHALL on the THROWAWAY dev cluster before every run.
 #   tests/eval/noisy_neighbour.sh     env: RUNS=3  REDIS_PORT=7001

@@ -178,6 +178,39 @@ TEST_F(RedisBackendIT, ReturnGivesTokensBackUpToTheCapacity) {
   EXPECT_TRUE(EvalSync(*backend_, rule, "it:ret").allowed);
 }
 
+// Burst and quota in one round trip (lua/customer.lua), a flushed script cache included.
+TEST_F(RedisBackendIT, ACustomerCheckTakesBurstAndQuotaInOneCall) {
+  const Rule burst{.name = "it_cb", .limit = 3, .refill_per_sec = 0.001};
+  const Rule quota{.name = "it_cq", .algorithm = Algorithm::kQuota, .limit = 2};
+  admin_->del({RedisKey(burst, "it:cc"), RedisKey(quota, "it:cc"), RequestKey(quota, "it:cc", "id-1")});
+  FlushScriptsOnEveryMaster();
+  const auto check = [&](const Rule& b, const Rule& q, std::string_view id = {}) {
+    std::promise<ScriptResult> p;
+    backend_->EvalCustomer(b, q, "it:cc", 1, id, [&p](const ScriptResult& r) { p.set_value(r); });
+    return p.get_future().get();
+  };
+  auto r = check(burst, quota, "id-1");
+  ASSERT_FALSE(r.redis_error);
+  EXPECT_TRUE(r.allowed);
+  EXPECT_EQ(r.remaining, 1u);  // the quota's answer
+  EXPECT_EQ(r.limit, 2u);
+  EXPECT_GT(r.reset_after_ms, 0u);
+  EXPECT_TRUE(check(burst, quota, "id-1").replayed);
+  EXPECT_TRUE(check(burst, quota).allowed);  // the third burst token, the second unit
+  r = check(burst, quota);
+  EXPECT_FALSE(r.allowed);
+  EXPECT_TRUE(r.burst_denied);
+  EXPECT_LT(r.tokens_m, 1000);
+  EXPECT_GT(r.retry_after_ms, 0u);
+  EXPECT_EQ(admin_->hget(RedisKey(quota, "it:cc"), "used").value_or(""), "2");  // the quota was not asked
+  const Rule wider{.name = "it_cb", .limit = 4, .refill_per_sec = 1000};  // tokens again, but no quota left
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  r = check(wider, quota);
+  EXPECT_FALSE(r.allowed);
+  EXPECT_FALSE(r.burst_denied);
+  EXPECT_EQ(admin_->hget(RedisKey(burst, "it:cc"), "tokens").value_or(""), "4000");  // its burst token went back
+}
+
 // Week 5: a node that stops answering surfaces as a timeout (which ResilientBackend may retry),
 // within about the timeout, while calls to other nodes go on. A Lua loop keeps one master busy.
 TEST_F(RedisBackendIT, ABusyNodeTimesOutAndOnlyItsCallsFail) {

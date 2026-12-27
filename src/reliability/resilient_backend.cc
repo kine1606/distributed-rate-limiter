@@ -176,6 +176,22 @@ void ResilientBackend::Eval(const Rule& rule, std::string_view key, std::uint32_
       ScriptCall{rule, std::string(key), requested, std::string(request_id), std::move(done), &breaker}));
 }
 
+// Never retried, as a quota script: it counts the call.
+void ResilientBackend::EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost,
+                                    std::string_view request_id, ScriptCallback done) {
+  CircuitBreaker& breaker = breakers_.ForEntity(key);
+  if (!breaker.Allow()) {
+    done({.redis_error = true});
+    return;
+  }
+  Watch<ScriptResult>(
+      [this, &breaker, done = std::move(done)](const ScriptResult& r) {
+        Account(breaker, r);
+        done(r);
+      },
+      [&](ScriptCallback reply) { inner_.EvalCustomer(burst, quota, key, cost, request_id, std::move(reply)); });
+}
+
 void ResilientBackend::Send(const std::shared_ptr<ScriptCall>& c) {
   Watch<ScriptResult>(
       [this, c](const ScriptResult& r) {

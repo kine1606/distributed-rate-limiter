@@ -2,6 +2,7 @@
 
 #include <openssl/sha.h>
 
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -21,6 +22,7 @@ namespace {
 
 using Reply = std::vector<long long>;
 constexpr double kDayMs = 86'400'000.0;
+constexpr std::size_t kMaxArgs = 14;  // customer.lua's
 
 std::string Sha1Hex(const std::string& s) {
   unsigned char digest[SHA_DIGEST_LENGTH];
@@ -34,34 +36,64 @@ std::string Sha1Hex(const std::string& s) {
   return out;
 }
 
-// ARGV in the order each script expects (contracts in lua/README.md).
-std::vector<std::string> Args(const Rule& rule, std::uint32_t requested) {
+std::string ReadScript(const std::string& path) {
+  std::ifstream f(path);
+  if (!f) throw std::runtime_error("cannot read " + path);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+// As std::to_string, but the shortest text that reads back as `v`: exact, and without printf (3% of the
+// server's CPU on the customer path, perf 2026-12-27).
+std::string Number(double v) {
+  char buf[32];
+  return {buf, std::to_chars(buf, buf + sizeof buf, v).ptr};
+}
+
+// Appends ARGV in the order each script expects (contracts in lua/README.md).
+void AppendArgs(const Rule& rule, std::uint32_t requested, std::vector<std::string>& out) {
   switch (rule.algorithm) {
     case Algorithm::kTokenBucket: {
       // An idle bucket is full again after capacity / rate, so expiring it then loses nothing
       // (+1 s for rounding). A plan with rate 0 never refills: keep its bucket for a day.
       const double full_after_ms = rule.refill_per_sec > 0 ? rule.limit / rule.refill_per_sec * 1000.0 : kDayMs;
       const auto ttl_ms = static_cast<std::int64_t>(std::ceil(full_after_ms)) + 1000;
-      return {std::to_string(rule.limit), std::to_string(rule.refill_per_sec), std::to_string(requested),
-              std::to_string(ttl_ms)};
+      out.push_back(std::to_string(rule.limit));
+      out.push_back(Number(rule.refill_per_sec));
+      out.push_back(std::to_string(requested));
+      out.push_back(std::to_string(ttl_ms));
+      return;
     }
     case Algorithm::kSlidingWindow:
     case Algorithm::kFixedWindow:  // both scripts compute their own TTL from the window
-      return {std::to_string(rule.limit), std::to_string(rule.window_ms), std::to_string(requested)};
+      out.push_back(std::to_string(rule.limit));
+      out.push_back(std::to_string(rule.window_ms));
+      out.push_back(std::to_string(requested));
+      return;
     case Algorithm::kQuota: {
       static constexpr std::array<const char*, 3> kPolicy{"hard", "grace", "cap"};  // indexed by Overage
-      return {std::to_string(rule.limit), std::to_string(requested), kPolicy[static_cast<std::size_t>(rule.overage)],
-              std::to_string(rule.overage_extra), rule.quota_period == QuotaPeriod::kMonth ? "month" : "day",
-              std::to_string(rule.boost), std::to_string(rule.boost_until_ms), std::to_string(rule.topup),
-              rule.topup_period, std::to_string(rule.anchor)};
+      out.push_back(std::to_string(rule.limit));
+      out.push_back(std::to_string(requested));
+      out.emplace_back(kPolicy[static_cast<std::size_t>(rule.overage)]);
+      out.push_back(std::to_string(rule.overage_extra));
+      out.emplace_back(rule.quota_period == QuotaPeriod::kMonth ? "month" : "day");
+      out.push_back(std::to_string(rule.boost));
+      out.push_back(std::to_string(rule.boost_until_ms));
+      out.push_back(std::to_string(rule.topup));
+      out.push_back(rule.topup_period);
+      out.push_back(std::to_string(rule.anchor));
+      return;
     }
   }
-  return {};
 }
 
 ScriptResult Parse(Algorithm algorithm, const Reply& v) {
   ScriptResult r;
-  if (algorithm == Algorithm::kQuota) {  // {allowed, used, remaining, reset_after_ms, overage, replayed, limit}
+  // {allowed, used, remaining, reset_after_ms, overage, replayed, limit}; customer.lua answers the token
+  // bucket's four values instead when the burst denied.
+  r.burst_denied = algorithm == Algorithm::kQuota && v.size() == 4;
+  if (algorithm == Algorithm::kQuota && !r.burst_denied) {
     if (v.size() != 7) {
       r.redis_error = true;
       return r;
@@ -75,13 +107,14 @@ ScriptResult Parse(Algorithm algorithm, const Reply& v) {
     r.limit = static_cast<std::uint32_t>(v[6]);
     return r;
   }
-  if (v.size() != 3) {  // {allowed, remaining, retry_after_ms}
+  if (v.size() != 3 && v.size() != 4) {  // {allowed, remaining, retry_after_ms}, and a token bucket's milli-tokens
     r.redis_error = true;
     return r;
   }
   r.allowed = v[0] == 1;
   r.remaining = static_cast<std::uint32_t>(v[1]);
   r.retry_after_ms = static_cast<std::uint32_t>(v[2]);
+  if (v.size() == 4) r.tokens_m = v[3];
   return r;
 }
 
@@ -103,26 +136,29 @@ sw::redis::ConnectionPoolOptions PoolOptions() {
 
 }  // namespace
 
-std::array<RedisPPBackend::Script, 5> RedisPPBackend::LoadScripts(const std::string& lua_dir) {
+std::string CustomerScript(const std::string& lua_dir) {
+  std::string out;
+  for (const char* name : {"token_bucket", "quota", "return_lease"}) {
+    out += std::string("local function ") + name + "(KEYS, ARGV)\n" + ReadScript(lua_dir + "/" + name + ".lua") + "\nend\n";
+  }
+  return out + ReadScript(lua_dir + "/customer.lua");
+}
+
+std::array<RedisPPBackend::Script, 6> RedisPPBackend::LoadScripts(const std::string& lua_dir) {
   static constexpr std::array<const char*, 5> kFiles{"token_bucket.lua", "sliding_window.lua", "fixed_window.lua",
                                                      "quota.lua", "return_lease.lua"};  // indexed as scripts_
-  std::array<RedisPPBackend::Script, 5> out;
-  for (std::size_t i = 0; i < kFiles.size(); ++i) {
-    const std::string path = lua_dir + "/" + kFiles[i];
-    std::ifstream f(path);
-    if (!f) throw std::runtime_error("cannot read " + path);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    out[i] = {ss.str(), Sha1Hex(ss.str())};
-  }
+  std::array<RedisPPBackend::Script, 6> out;
+  for (std::size_t i = 0; i < kFiles.size(); ++i) out[i].source = ReadScript(lua_dir + "/" + kFiles[i]);
+  out[kCustomerScript].source = CustomerScript(lua_dir);
+  for (Script& s : out) s.sha = Sha1Hex(s.source);
   return out;
 }
 
 struct RedisPPBackend::Call {
   std::vector<std::string> keys;  // the first routes the call; all share its hash tag
   std::vector<std::string> args;
-  Algorithm algorithm;  // shapes the reply
-  std::size_t script;   // index into scripts_ (and RedisMetrics::kCall)
+  Algorithm algorithm{};  // shapes the reply
+  std::size_t script = 0;  // index into scripts_ (and RedisMetrics::kCall)
   ScriptCallback done;
   std::int64_t start_ns = 0;  // first send, for the latency metric
   bool rerouted = false;      // sent again after a failover once already
@@ -146,11 +182,32 @@ RedisPPBackend::RedisPPBackend(const std::string& host, int port, const std::str
 
 void RedisPPBackend::Eval(const Rule& rule, std::string_view key, std::uint32_t requested,
                           std::string_view request_id, ScriptCallback done) {
-  std::vector<std::string> keys{RedisKey(rule, key)};
-  if (rule.algorithm == Algorithm::kQuota && !request_id.empty()) keys.push_back(RequestKey(rule, key, request_id));
-  Send(std::make_shared<Call>(Call{std::move(keys), Args(rule, requested), rule.algorithm,
-                                   static_cast<std::size_t>(rule.algorithm), std::move(done)}),
-       false);
+  auto c = std::make_shared<Call>();
+  c->keys.reserve(2);
+  c->keys.push_back(RedisKey(rule, key));
+  if (rule.algorithm == Algorithm::kQuota && !request_id.empty()) c->keys.push_back(RequestKey(rule, key, request_id));
+  c->args.reserve(kMaxArgs);
+  AppendArgs(rule, requested, c->args);
+  c->algorithm = rule.algorithm;
+  c->script = static_cast<std::size_t>(rule.algorithm);
+  c->done = std::move(done);
+  Send(c, false);
+}
+
+void RedisPPBackend::EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost,
+                                  std::string_view request_id, ScriptCallback done) {
+  auto c = std::make_shared<Call>();
+  c->keys.reserve(3);
+  c->keys.push_back(RedisKey(burst, key));
+  c->keys.push_back(RedisKey(quota, key));
+  if (!request_id.empty()) c->keys.push_back(RequestKey(quota, key, request_id));
+  c->args.reserve(kMaxArgs);
+  AppendArgs(burst, cost, c->args);
+  AppendArgs(quota, cost, c->args);
+  c->algorithm = Algorithm::kQuota;
+  c->script = kCustomerScript;
+  c->done = std::move(done);
+  Send(c, false);
 }
 
 void RedisPPBackend::Return(const Rule& rule, std::string_view key, std::uint32_t tokens, ScriptCallback done) {
@@ -240,7 +297,7 @@ void RedisPPBackend::HGetAll(std::string key, HashCallback done) {
       try {
         r.fields = f.get();
         Health(true, {});
-        if (metrics_ != nullptr) metrics_->latency[5].Observe(SteadyNowNs() - start);  // kCall: hgetall
+        if (metrics_ != nullptr) metrics_->latency[6].Observe(SteadyNowNs() - start);  // kCall: hgetall
       } catch (const std::exception& e) {
         Health(false, e.what());
         r.redis_error = true;

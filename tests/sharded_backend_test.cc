@@ -20,6 +20,11 @@ class Recorder final : public RedisBackend {
     calls.push_back("eval " + rule.name + " " + std::string(key) + " " + std::to_string(requested) + " " + std::string(id));
     done({.allowed = true, .remaining = requested});
   }
+  void EvalCustomer(const Rule& burst, const Rule& quota, std::string_view key, std::uint32_t cost, std::string_view id,
+                    ScriptCallback done) override {
+    calls.push_back("customer " + burst.name + " " + quota.name + " " + std::string(key) + " " + std::to_string(cost) + " " + std::string(id));
+    done({.allowed = true});
+  }
   void Return(const Rule&, std::string_view key, std::uint32_t tokens, ScriptCallback done) override {
     calls.push_back("return " + std::string(key) + " " + std::to_string(tokens));
     done({.allowed = true});
@@ -81,6 +86,8 @@ TEST(ShardedBackend, EveryKindOfCallReachesTheKeysShardWithItsArguments) {
   ASSERT_NE(shard, -1);
   s.backend->Return(kBucket, "cust:9", 3, [](const ScriptResult&) {});
   EXPECT_EQ(s.Holder("return cust:9 3"), shard);
+  s.backend->EvalCustomer(kBucket, Rule{.name = "q"}, "cust:9", 2, "req-2", [](const ScriptResult&) {});
+  EXPECT_EQ(s.Holder("customer b q cust:9 2 req-2"), shard);  // passed on whole: one round trip
   HashResult hash;
   s.backend->HGetAll("cust:9", [&](const HashResult& h) { hash = h; });
   EXPECT_EQ(s.Holder("hgetall cust:9"), shard);

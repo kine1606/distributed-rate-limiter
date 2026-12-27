@@ -125,9 +125,10 @@ idea of handing out capacity as leases goes back to Gray and Cheriton's leases f
 server-side token bucket and measures the resulting bound.
 
 A server-side composite check combines the two for one API call: suspended accounts and customers
-already known to be over quota are refused locally, the burst limit is checked next, and only calls
-that pass the burst check reach the strict quota script. In the version built, a customer's burst
-limit is still one script per check; leasing it per customer is future work (Section 3.2).
+already known to be over quota or over their burst are refused locally, the burst limit is checked
+next, and only calls that pass it count against the strict quota. In the version built, one script
+decides a customer's burst and quota in one round trip; leasing the burst per customer is future work
+(Section 3.2).
 
 **Merchants** are a layer around this core, not a change to it. A call carries its merchant's API
 key; the service resolves it to the merchant from an in-memory index and names the customer
