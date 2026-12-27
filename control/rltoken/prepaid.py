@@ -76,6 +76,15 @@ class PrepaidGateway(GatewayRuntime):
             return reply({"request_id": request_id, "error": "ledger_unavailable",
                           "retry_same_idempotency_key": True}, 503)
 
+    async def finish(self, operation, **outcome):
+        # Finishing is idempotent. A brief lock timeout must not discard usage the provider confirmed.
+        for delay in (0.1, 0.5):
+            try:
+                return await self.ledger.finish(operation, **outcome)
+            except psycopg.OperationalError:
+                await asyncio.sleep(delay)
+        return await self.ledger.finish(operation, **outcome)
+
     async def run_prepaid(self, operation, request):
         budget = await self.preflight(operation["workspace"], operation["id"], request)
         if isinstance(budget, CheckDecision):
@@ -94,16 +103,16 @@ class PrepaidGateway(GatewayRuntime):
         try:
             result = await self.generate(request, budget)
         except ProviderUnavailable:
-            row = await self.ledger.finish(operation, failure="generation_failed")
+            row = await self.finish(operation, failure="generation_failed")
         except GenerationUncertain as failure:
-            row = await self.ledger.finish(
+            row = await self.finish(
                 operation, unknown=True, provider_request_id=failure.request_id,
                 provider_response_id=failure.response_id,
             )
         except TimeoutError:
-            row = await self.ledger.finish(operation, unknown=True)
+            row = await self.finish(operation, unknown=True)
         else:
-            row = await self.ledger.finish(
+            row = await self.finish(
                 operation, usage=result.usage, invalid_usage=result.invalid_usage,
                 provider_request_id=result.provider_request_id, provider_response_id=result.provider_response_id,
             )

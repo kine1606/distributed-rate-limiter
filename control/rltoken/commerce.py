@@ -2,9 +2,12 @@
 
 from datetime import timedelta
 import json
+import logging
 import re
 import secrets
 from uuid import uuid4
+
+import psycopg
 
 from rlcontrol import webhooks
 from rlcontrol.store import sha256_hex
@@ -13,6 +16,7 @@ from .catalog import Catalog
 from .ledger import NANOS_PER_TENTH
 
 
+LOGGER = logging.getLogger("uvicorn.error.rltoken")
 CHECKOUT_TTL = timedelta(minutes=30)
 SESSION_SECONDS = 8 * 60 * 60
 TRANSITIONS = {
@@ -254,10 +258,10 @@ class Commerce:
                 await self.ledger.grant_state_locked(db, workspace, grant_id, "frozen")
         elif order["state"] == "review":
             status = "review"
+        elif order["state"] in {"expired", "failed"} and status not in {"expired", "failed"}:
+            status, issue = "review", "payment_after_close"
         elif status == "paid":
-            if order["state"] in {"expired", "failed"}:
-                status, issue = "review", "payment_after_close"
-            elif grant_id is None:
+            if grant_id is None:
                 grant_id, _ = await self.ledger.grant_locked(
                     db, workspace, f"order:{order['id']}", order["credits"] * 10,
                 )
@@ -276,9 +280,15 @@ class Commerce:
                 WHERE received_at IS NULL ORDER BY revision LIMIT 100
             """)
             notices = await db.fetchall()
+        delivered = 0
         for notice in notices:
-            await self.deliver(notice)
-        return len(notices)
+            # A notice that cannot be applied stays queued for the operator and must not stop the others.
+            try:
+                await self.deliver(notice)
+                delivered += 1
+            except (CheckoutError, ValueError, psycopg.Error) as error:
+                LOGGER.error("payment notice %s could not be applied: %r", notice["id"], error)
+        return delivered
 
     async def set_sales_pause(self, paused):
         async with self.ledger.transaction() as db:

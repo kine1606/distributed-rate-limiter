@@ -242,6 +242,38 @@ class CheckoutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((late["state"], late["issue"]), ("review", "payment_after_close"))
         self.assertEqual((await self.ledger.balance("bob"))["wallet_credits_available"], "0.0")
 
+    async def test_one_unprocessable_notice_does_not_block_other_payments(self):
+        alice, bob = await self.client(self.alice), await self.client(self.bob)
+        broken, good = (await self.buy(alice)).json(), (await self.buy(bob)).json()
+        async with self.ledger.transaction() as db:
+            await self.ledger.workspace_lock(db, "alice")
+            await self.ledger.grant_locked(db, "alice", f"order:{broken['id']}", 1)
+        await self.shop.provider_transition(broken["id"], "paid")
+        await self.shop.provider_transition(good["id"], "paid")
+        with self.assertLogs("uvicorn.error.rltoken", "ERROR"):
+            self.assertEqual(await self.shop.replay_pending(), 1)
+        self.assertEqual((await self.ledger.balance("bob"))["wallet_credits_available"], "10000000.0")
+        self.assertEqual((await self.shop.pilot_report())["undelivered_notices"], 1)
+
+    async def test_disputed_late_capture_stays_in_review_when_the_dispute_is_won(self):
+        client = await self.client(self.alice)
+        order = (await self.buy(client)).json()
+        await self.shop.deliver(await self.shop.provider_transition(order["id"], "failed"))
+        for status in ("disputed", "paid"):
+            async with self.ledger.transaction() as db:
+                # The processor captured after the failure, and its dispute notice arrived first.
+                await db.execute("""
+                    UPDATE token_sandbox_payments SET status = %s, revision = revision + 1 WHERE order_id = %s
+                    RETURNING id, revision
+                """, (status, order["id"]))
+                payment = await db.fetchone()
+                await db.execute("INSERT INTO token_sandbox_notices (id, payment_id, revision) VALUES (%s,%s,%s)",
+                                 (uuid4().hex, payment["id"], payment["revision"]))
+            await self.shop.replay_pending()
+            late = (await client.get(f"/v1/shop/orders/{order['id']}")).json()
+            self.assertEqual((late["state"], late["issue"]), ("review", "payment_after_close"))
+        self.assertEqual((await self.ledger.balance("alice"))["wallet_credits_available"], "0.0")
+
     async def test_pilot_sales_pause_and_funding_guard_do_not_block_prior_fulfillment(self):
         alice, bob = await self.client(self.alice), await self.client(self.bob)
         await self.ledger.configure_platform(budget=1_000_000_000)

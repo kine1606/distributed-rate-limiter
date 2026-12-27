@@ -77,6 +77,17 @@ class ResponsesProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exc.exception.request_id, "req_unknown")
         self.assertEqual(calls, ["/v1/responses/input_tokens", "/v1/responses"])
 
+    async def test_provider_rejection_is_a_definite_failure_with_no_usage(self):
+        for status, error in ((400, ProviderUnavailable), (401, ProviderUnavailable), (429, ProviderUnavailable),
+                              (408, GenerationUncertain), (409, GenerationUncertain), (500, GenerationUncertain)):
+            with self.subTest(status=status):
+                transport = httpx.MockTransport(lambda request: httpx.Response(status))
+                async with httpx.AsyncClient(base_url="https://test.invalid", transport=transport) as client:
+                    with self.assertRaises(error):
+                        await ResponsesProvider(client).generate(
+                            "test", RequestBudget(input_tokens=3, max_output_tokens=50),
+                        )
+
     async def test_rejects_inconsistent_provider_usage_breakdown(self):
         for fields in ({"total_tokens": 1001}, {"output_tokens_details": {"reasoning_tokens": 251}},
                        {"input_tokens_details": {"cached_tokens": 1001, "cache_write_tokens": 0}}):

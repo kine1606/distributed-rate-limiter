@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, timedelta
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from .credits import (
 )
 
 
+LOGGER = logging.getLogger("uvicorn.error.rltoken")
 DEFAULT_DAILY_TENTHS = 100_000_000
 # At the current supplier tariff, one credit tenth corresponds to 10 USD nanodollars.
 NANOS_PER_TENTH = 10
@@ -468,12 +470,18 @@ class Ledger:
                 ORDER BY expires_at LIMIT 100
             """)
             due = await db.fetchall()
+        recovered = 0
         for item in due:
-            async with self.transaction() as db:
-                await self.workspace_lock(db, item["workspace"])
-                row = await self.request(db, item["workspace"], item["id"])
-                await self.expire_locked(db, row, await self.now(db))
-        return len(due)
+            # A request whose totals disagree stays due for the operator and must not stop the others.
+            try:
+                async with self.transaction() as db:
+                    await self.workspace_lock(db, item["workspace"])
+                    row = await self.request(db, item["workspace"], item["id"])
+                    await self.expire_locked(db, row, await self.now(db))
+                recovered += 1
+            except (RuntimeError, psycopg.Error) as error:
+                LOGGER.error("request %s could not be recovered: %r", item["id"], error)
+        return recovered
 
     async def get(self, workspace: str, request_id: str):
         async with self.transaction() as db:

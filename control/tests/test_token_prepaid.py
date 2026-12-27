@@ -314,6 +314,40 @@ class PrepaidTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report["supplier"]["paused"])
         self.assertEqual(report["supplier"]["spent_nanos"], 800_001)
 
+    async def test_brief_ledger_failure_after_generation_still_settles_confirmed_usage(self):
+        await self.ledger.grant("alice", "brief-outage", 100_000)
+        finish = self.ledger.finish
+        attempts = []
+
+        async def locked_once(*args, **outcome):
+            attempts.append(outcome)
+            if len(attempts) == 1:
+                raise psycopg.errors.LockNotAvailable("fixture")
+            return await finish(*args, **outcome)
+
+        self.ledger.finish = locked_once
+        async with self.client() as client:
+            settled = await self.submit(client)
+        self.assertEqual((settled.status_code, settled.json().get("credits_charged")), (200, "2070.0"))
+        self.assertEqual((len(attempts), self.provider.generation_calls), (2, 1))
+        report = await self.ledger.audit()
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["supplier"]["held_nanos"], 0)
+
+    async def test_one_unrecoverable_request_does_not_block_recovery_of_others(self):
+        for workspace in ("alice", "bob"):
+            await self.ledger.grant(workspace, "recovery", 100_000)
+        broken, good = await self.operation("alice"), await self.operation("bob")
+        for row in (broken, good):
+            await self.reserve(row)
+            await self.age(row)
+        async with self.ledger.transaction() as db:
+            await db.execute("UPDATE token_requests SET reserved_tenths = reserved_tenths + 1 WHERE id = %s",
+                             (broken["id"],))
+        with self.assertLogs("uvicorn.error.rltoken", "ERROR"):
+            self.assertEqual(await self.ledger.recover(), 1)
+        self.assertEqual((await self.ledger.get("bob", good["id"]))["state"], "released")
+
     async def test_database_outage_stops_before_generation(self):
         ledger = Ledger("host=/tmp/token-ledger-nonexistent-socket port=1 dbname=postgres")
         async with self.client(ledger=ledger) as client:

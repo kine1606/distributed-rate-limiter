@@ -6,6 +6,10 @@ from .credits import MODEL_ID, RequestBudget, Usage
 from .fake_provider import Completion, GenerationUncertain, ProviderUnavailable
 
 
+# The provider refused these before generating, so the holds can be released at once.
+REJECTED = {400, 401, 403, 404, 413, 422, 429}
+
+
 class ResponsesProvider:
     """The caller owns the HTTP client and credentials. The app still selects the fake provider."""
 
@@ -41,6 +45,8 @@ class ResponsesProvider:
         except httpx.HTTPError:
             raise GenerationUncertain from None
         request_id = response.headers.get("x-request-id")
+        if response.status_code in REJECTED:
+            raise ProviderUnavailable
         try:
             response.raise_for_status()
             body = response.json()
