@@ -1,0 +1,20 @@
+@startuml
+!include style.iuml
+participant "Check A" as a
+participant "Check B" as b
+participant "Lease of (rule, key)\non this instance" as l
+database "Redis master" as r
+a -> l : take 1: the lease is empty
+l -> l : park A, start a refill
+l -> r : EVALSHA token_bucket.lua, cost C
+b -> l : take 1: still empty
+l -> l : park B, a refill is already out
+r --> l : C tokens granted
+l --> a : allowed
+l --> b : allowed
+a -> l : take 1: one compare-and-swap
+l --> a : allowed, no call to Redis
+note over l : fewer than 30% of the chunk left
+l -> r : EVALSHA token_bucket.lua, cost C - tokens held
+r --> l : granted before the lease runs dry
+@enduml

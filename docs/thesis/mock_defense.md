@@ -3,28 +3,32 @@
 A rehearsal of the real defense, with someone playing the committee: a friend, the advisor, or Claude
 in a chat. The answers to the standard questions are in `defense_numbers.md`; this page adds three
 things: the order to run in, the hard follow-ups that sheet does not cover, and how to score the
-rehearsal. The slides: "Thesis Defense: Quota and Rate Limiting", 21 slides, each with speaker notes.
+rehearsal. The slides: "Thesis Defense: Quota and Rate Limiting" on claude.ai, 16 slides and 5 backup slides, each
+with speaker notes.
 
-## 1. The run sheet (about 40 minutes)
+## 1. The run sheet (about 35 minutes)
+
+The university allows the student **at most 15 minutes** (decision 159/QĐ-ĐHCNTT of March 5, 2024), demo
+included. The talk below takes 13.5.
 
 | Part | Time | What |
 | --- | --- | --- |
-| Talk | 18 min | Slides 1 to 21, about 50 s each (the timings below) |
+| Talk | 12 min | Slides 1 to 16, about 45 s each (the timings below) |
 | Demo 1 | 1.5 min | `scripts/live_demo.sh`. Backup: `dashboard/live_demo.png` |
-| Demo 2 | 1.5 min | `KEEP=1 control/.venv/bin/python scripts/demo_v2.py`, then the portal. Backup: its printed output |
 | Questions | 15 to 20 min | Section 2, in that order; the committee may skip around |
+| Demo 2 | only if asked | `KEEP=1 control/.venv/bin/python scripts/demo_v2.py`, then the portal. Backup: its printed output |
 | Feedback | 5 min | Section 4 |
 
 Slide timings, for the speaker:
 
 | Slides | Section | Minutes |
 | --- | --- | --- |
-| 1 to 3 | The problem and the claim | 2.5 |
-| 4 to 6 | The design: two paths and the lease | 3 |
-| 7 to 11 | Evidence: exact, bounded, fast, robust, ablation | 5 |
-| 12 | Scale (an estimate) | 1 |
-| 13 to 17 | Many API owners: model, business, billing, capacity, G10 to G14 | 4.5 |
-| 18 to 21 | Limits, two demos, summary | 2 + demos |
+| 1 to 3 | The problem and the claim | 2 |
+| 4 to 6 | The design: two paths and the lease | 2.5 |
+| 7 to 10 | Evidence: exact, bounded, fast, robust | 3.5 |
+| 11 to 13 | Many API owners: model, billing, G10 to G14 | 2.5 |
+| 14 to 16 | Limits, demo 1, summary | 1.5 + demo |
+| 17 to 21 | Backup, for questions only: ablation, scale and cost, what a merchant can do, capacity, demo 2 | |
 
 **Before you start:**
 - Docker Desktop is running, and the dev cluster is up: `docker compose -p ratelimiter-dev -f docker/docker-compose.dev.yml up -d`.
@@ -43,7 +47,7 @@ Slide timings, for the speaker:
 7. **Phase 2:** can one merchant see or slow another? Why trust the invoice? A customer upgrades
    mid-month? A payment fails? (sheet) Then F5 and F6.
 8. **Security:** how do you know it is secure? Why no client certificates? (sheet) Then F7.
-9. **Scope and contribution:** F8 to F10.
+9. **Scope and contribution:** F8 to F12.
 
 ## 3. Hard follow-ups (not in the sheet)
 
@@ -59,12 +63,14 @@ Slide timings, for the speaker:
 | F8 | Phase 2 doubled the scope: was it needed? | The thesis is about selling access by plan. Without merchants, billing and capacity, it answered only "how to check a quota", not "how to run it as a service". Phase 1's claims did not change. |
 | F9 | What is yours, and what is a library? | Libraries: gRPC, redis-plus-plus, FastAPI. Mine: the engines, the lease table, the scripts and their proof, the control plane, and every test and benchmark. |
 | F10 | Three more months: what first? | Measure scaling and the lease bound on clock-checked separate hosts, keep tracing the capped flood for a recurrence of the nine gRPC errors, and audit failover under measured replica lag. |
+| F11 | Has anyone used it? | One application so far, our own: a small paid API written with only what a merchant receives (5.14.2). It found what our tests had not, such as a client that needed 38 s to notice a restarted limiter. No outside customer has used it. |
+| F12 | What did you change last, and why? | The evaluation showed two Redis round trips per customer check and one script per call of a burst flood. Both are fixed in December: one script a check (+27% to +39%), and floods refused in memory (5.14.1). |
 
 ## 4. Scoring the rehearsal
 
 Tick each one during the run; anything left unticked is what to practise.
 
-- [ ] The talk ends within 20 minutes, demos included.
+- [ ] The talk ends within 15 minutes, the demo included.
 - [ ] The claim slide is said in one breath, without reading it.
 - [ ] Every number comes with where it was measured ("on the laptop", "an estimate").
 - [ ] "Estimated" is never said as "measured" (1M checks/s; scaling).
@@ -73,7 +79,7 @@ Tick each one during the run; anything left unticked is what to practise.
       for more.
 - [ ] A question you cannot answer gets "I did not measure that; here is how I would" rather than a guess.
 - [ ] A demo that fails moves to its backup within 10 s.
-- [ ] Slide 13 (merchants) explains in one sentence why Phase 2 exists.
+- [ ] Slide 11 (merchants) explains in one sentence why Phase 2 exists.
 
 ## 5. Doing it with Claude
 

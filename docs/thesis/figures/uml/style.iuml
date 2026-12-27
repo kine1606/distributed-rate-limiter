@@ -1,0 +1,12 @@
+' Shared look of the thesis diagrams: 12 px text prints at about 9 pt in the thesis.
+skinparam monochrome true
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam defaultFontSize 12
+skinparam roundCorner 6
+skinparam dpi 288
+skinparam SequenceMessageAlign left
+skinparam ParticipantPadding 4
+skinparam nodesep 25
+skinparam ranksep 28
+hide footbox

@@ -1,0 +1,41 @@
+@startuml
+!include style.iuml
+skinparam nodesep 8
+skinparam ranksep 30
+left to right direction
+actor "API gateway" as gw
+actor "Merchant" as m
+actor "Operator" as op
+actor "Payment\nprovider" as pay
+rectangle "Quota and rate limiting service" {
+  usecase "Check a call or a batch" as check
+  usecase "Define plans and prices" as plans
+  usecase "Manage customers, limits" as cust
+  usecase "Grant a boost or a top-up" as boost
+  usecase "Set capacity and reserve" as cap
+  usecase "See usage and invoices" as view
+  usecase "Receive signed alerts" as alert
+  usecase "Resolve the merchant" as auth
+  usecase "Create merchants, keys" as merch
+  usecase "Set a merchant's check rate" as rate
+  usecase "Watch health, reload rules" as ops
+  usecase "Close a month: invoices" as close
+}
+gw --> check
+check ..> auth : <<include>>
+m --> plans
+m --> cust
+m --> boost
+m --> cap
+m --> view
+m --> alert
+plans -[hidden]-> merch
+cust -[hidden]-> rate
+boost -[hidden]-> ops
+view -[hidden]-> close
+merch <-- op
+rate <-- op
+ops <-- op
+close <-- op
+close --> pay
+@enduml

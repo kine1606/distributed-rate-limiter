@@ -1,0 +1,18 @@
+@startuml
+!include style.iuml
+participant "Billing\njob" as b
+database "Redis\nCluster" as r
+participant "Payment\nprovider" as p
+participant "Management\nAPI" as api
+loop every customer whose month has ended
+  b -> r : read plan, totals, purchases
+  b -> b : lines: fee (prorated), overage, top-ups
+  b -> r : HSETNX the invoice: written once
+  b -> p : charge(token, total, key = invoice id)
+  p --> b : paid, declined or pending
+  b -> r : store the status
+end
+p -> api : pending: a signed webhook, paid or failed
+api -> r : store the status
+note over b, r : a declined charge is tried again after 1, 3 and 7 days;\nthe last failure suspends the customer
+@enduml

@@ -359,7 +359,9 @@ every Chapter 5 table comes from a script (`scripts/reproduce.sh` regenerates th
       section 5.11, `docs/DESIGN.md` section 9).
 - [ ] (bonus) Measure scaling and repeat the lease-bound test on separate, clock-checked hosts.
       Lab hosts or cloud instances can provide the topology. See the
-      [validation procedure](EVALUATION.md#pending-validation).
+      [validation procedure](EVALUATION.md#pending-validation). Ready since 2026-12-28 and blocked:
+      `aws/kit.sh run` and `aws/kit.sh bound` do both, but a policy of the AWS Organization above our account
+      denies EC2, which only its administrator or AWS Support can lift.
 - [x] Thesis: Chapter 5 (8 h); `DESIGN.md` and `README.md` finished. Draft complete 2026-10-24 (every section
       filled, every table from a script); `DESIGN.md` section 11 written; README status current.
 
@@ -372,13 +374,13 @@ of the intermittent gRPC errors and reconciliation under measured replica lag ar
 
 ## Week 9 (Dec 7 to 15): Review and delivery
 
-- [ ] Dec 7: full draft to advisor; apply feedback.
-- [ ] Chapter 6, proofreading, references, figures, faculty format. Done 2026-10-25 except the faculty
-      template: `docs/thesis/build.sh` assembles `thesis.docx` and `thesis.pdf` (71 pages: title page, abstract
-      in English and Vietnamese, contents, Chapters 1 to 6, 26 references, all cited and checked online), every
-      table and figure captioned in reading order, no project-schedule wording left. To do: student ID, advisor
-      and acknowledgments in `front_matter.md`, then rebuild with the faculty's Word template
-      (`REFERENCE_DOCX=<template.docx> docs/thesis/build.sh`).
+- [ ] Full draft to the advisor; apply feedback. The PDF is ready (next item). Sending it, and the advisor's
+      agreement to submit, are the student's.
+- [x] Chapter 6, proofreading, references, figures, faculty format. Done 2026-12-28: `docs/thesis/build.sh`
+      makes `thesis.docx` and `thesis.pdf` in the university's format (Appendix 2 of its thesis rules) with
+      the official title, student ID and advisor. Chapters 1 to 6 take 87 of the 50 to 100 pages allowed. 31
+      references, all cited, in IEEE style, checked in `docs/thesis/reference_notes.md`; UML design figures;
+      Appendix A, installation and settings.
 - [x] Reproducibility check on a clean clone: one command rebuilds, tests and regenerates every table.
       Done 2026-10-24: `scripts/reproduce.sh` on a fresh clone builds, passes 240 tests and runs every table
       tool (`--rerun` reruns the benchmarks first). It found 26 scripts committed without the executable bit
@@ -389,9 +391,13 @@ of the intermittent gRPC errors and reconciliation under measured replica lag ar
       Limiting", downloadable as .pptx); the 90-second demo `scripts/live_demo.sh` with its live view; as the
       backup, a recorded run of it, `dashboard/live_demo.png` (no video recorded). The Spring Boot gateway is
       dropped: no JDK here, and the Python gateway (`scripts/demo.sh`) plays its part.
-- [ ] Mock defense with the 20 questions in `docs/thesis/Thesis_Defense_Brief.docx`. Prepared 2026-10-24:
-      `docs/thesis/defense_numbers.md` updates the brief's numbers and links each question to its evidence.
-- [ ] Dec 15: submit.
+- [ ] Mock defense with the 20 questions in `docs/thesis/Thesis_Defense_Brief.docx`. Prepared:
+      `docs/thesis/defense_numbers.md` updates the brief's numbers and links each question to its evidence;
+      `docs/thesis/mock_defense.md` is the run sheet, cut to the 15 minutes the university allows the student.
+- [ ] Submit **before January 5, 2027** (faculty notice of December 11, 2026; December 15 was our own target):
+      one PDF named `<student ID>_<class>_<advisor>.pdf` in the faculty's folder, after the advisor has agreed;
+      sign the list in room E7.2 on January 5, 8:30 to 11:00. Review January 6 to 16; the defense is expected
+      January 18 to 23. Within 7 days after it: the corrected PDF and Word files on daa.uit.edu.vn.
 
 ## If you fall behind
 

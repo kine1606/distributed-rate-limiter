@@ -1,0 +1,39 @@
+@startuml
+!include style.iuml
+skinparam nodesep 12
+skinparam ranksep 22
+skinparam componentStyle uml2
+component "API gateway" as gw
+package "Limiter instance, 1 of N" {
+  component "gRPC service" as svc
+  component "CompositeCore" as comp
+  component "Deny\ncache" as deny
+  component "Plan\ncache" as plan
+  component "Leased\nCore" as leased
+  component "Strict\nCore" as strict
+  component "Usage\nlog" as usage
+  component "Redis access: deadlines,\nretries, breakers, 4 clients" as res
+}
+package "Control plane" {
+  component "Management\nAPI, portal" as api
+  component "Notifier" as notif
+  component "Billing job" as bill
+}
+database "Redis Cluster" as redis
+gw -down-> svc : Check (gRPC)
+svc -down-> comp
+comp -down-> deny
+comp -down-> plan
+comp -down-> leased
+comp -down-> strict
+comp .down.> usage
+plan -down-> res
+leased -down-> res
+strict -down-> res
+res -down-> redis : EVALSHA, HGETALL
+api -[hidden]down- notif
+notif -[hidden]down- bill
+api -down-> redis
+bill -down-> redis
+notif <.down. redis
+@enduml

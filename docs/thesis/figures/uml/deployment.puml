@@ -1,0 +1,35 @@
+@startuml
+!include style.iuml
+skinparam nodesep 14
+skinparam ranksep 30
+node "Merchant's network" as mnet {
+  artifact "API gateway" as gw
+  artifact "Webhook receiver" as hook
+}
+cloud "Payment provider" as pay
+node "Limiter host, 1 of N" as lim {
+  artifact "rate_limiter_server,\nrules.yaml, lua/" as server
+}
+node "Control host" as control {
+  artifact "Management\nAPI, portal" as api
+  artifact "Notifier" as notif
+  artifact "Billing job,\ndaily" as bill
+}
+node "Monitoring" as mon {
+  artifact "Prometheus" as prom
+}
+node "Redis Cluster" as cluster {
+  database "Master, replica\nslots 0-5460" as r1
+  database "Master, replica\nslots 5461-10922" as r2
+  database "Master, replica\nslots 10923-16383" as r3
+}
+gw -down-> server : gRPC, TLS
+hook <-down- notif : HTTPS, signed
+pay <-down- bill : HTTPS
+server -down-> r1 : scripts
+server <-down- prom : /metrics
+api -down-> r2 : scripts,\nmessages
+r1 -[hidden]right- r2
+r2 -[hidden]right- r3
+prom -[hidden]right- r1
+@enduml

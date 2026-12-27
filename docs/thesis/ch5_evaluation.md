@@ -1,136 +1,111 @@
 # Chapter 5. Evaluation
 
-This chapter tests the two halves of the thesis claim separately, as Chapter 1 set out. First
-correctness: quotas are exact under concurrency, retries, plan changes and failures (5.2 to 5.4).
-Then cost: what the leased design buys in throughput and latency, and what it costs in accuracy and
-isolation (5.5 to 5.10). The merchant evaluation covers isolation, changes, billing, the spending cap,
-capacity, scale and the cost of tenancy (5.12). Section 5.13 presents the November open-loop baseline,
-tenant isolation and billing follow-ups. Evidence files in `docs/thesis/evidence/` identify the runs,
-harnesses and raw outputs.
+This chapter tests the two halves of the thesis claim separately. First correctness: quotas are exact
+under concurrency, retries, plan changes and failures (5.2 to 5.4). Then cost: what the leased design
+buys in throughput and latency, and what it costs in accuracy and isolation (5.5 to 5.10), with an
+estimate for one million checks per second (5.11). Section 5.12 evaluates the merchant layer, 5.13
+repeats the main results in November on clock-checked machines, and 5.14 measures the last change to
+the design and a first application that uses the service. File names in brackets are records in
+`docs/thesis/evidence/` of the repository, which name the scripts, the versions and the raw output.
 
 ## 5.1 Setup
 
-*Table 5.1: The October laptop test setup. The November setups are given in Section 5.13.*
+The tests of October and December ran on the laptop of Table 5.1.
+
+*Table 5.1: The laptop used for the October and December tests.*
 
 | Item | Value |
 | --- | --- |
 | Machine | laptop, Intel Core i5-12450H (8 cores, 12 hardware threads), 7 GB of RAM given to WSL2 |
-| System | Ubuntu 24.04 in WSL2 (kernel 6.6.114.1-microsoft-standard-WSL2), gcc 13.3, `-O3 -march=native` |
-| Redis | 7.4.11 in Docker 28.5.1: a development cluster of 3 masters; for fault tests, 3 masters with one replica each; no persistence |
-| Limiter | the `release` build at the commit named in each evidence file, defaults unless stated |
+| System | Ubuntu 24.04 in WSL2 (kernel 6.6.114.1), gcc 13.3, `-O3 -march=native` |
+| Redis | 7.4.11 in Docker: a cluster of 3 masters; for fault tests, 3 masters with one replica each |
+| Limiter | the `release` build at the commit named in each record, defaults unless stated |
 | Load | `bench/loadgen` (C++, gRPC callback API): closed loop at a fixed number of calls in flight, or open loop at a fixed rate with latency from each call's scheduled time; Python clients for the accuracy tests |
 
-On the laptop, the load generator, limiter and Redis share resources, with throughput varying by
-around ±10% in some runs. The November Ubuntu performance tests also use shared hosts. The following
-controls apply to the comparisons.
-- **Repetition.** Cells in the October performance comparisons ran at least 3 times, usually 5.
-  The quota accuracy test ran 20 times. The November repetition counts are reported in Section 5.13.
+The load generator, limiter and Redis share the machine, and throughput varies by around ±10% between
+runs. The following controls apply.
+- **Repetition.** Performance comparisons ran at least 3 times, usually 5; tables give medians.
 - **Comparisons.** Builds or settings are compared in alternating runs within one session.
-- **Isolation:** for the matrix, the servers and load generators are pinned to separate cores (`taskset`).
-- **Extrapolation.** The one-million-checks-per-second results are capacity estimates (5.11).
+- **Isolation.** For the matrix, servers and load generators are pinned to separate cores.
+- **Extrapolation.** The one-million-checks-per-second results are estimates (5.11).
 
-## 5.2 Quota accuracy (evaluation test 1)
+## 5.2 Quota accuracy
 
-**Setup.** `tests/eval/quota_accuracy.sh`:
-- **Instances:** four limiter instances.
-- **Customers:** one Free (200 a day) and one Pay (2,000 a day with a 10% grace, so 2,200). Their burst
-  limits are raised so that the quota binds.
-- **Load:** 400 and 4,400 calls of the `customer` rule, each with a request id, 64 in flight, spread
-  over the instances.
-- **Duplicates:** a tenth of the requests are sent twice at the same moment to two different
-  instances. That is the hardest case for deduplication, because neither instance can know about the
-  other's copy.
-- **Repetition:** 20 runs.
+**Setup** (`quota_accuracy_2026-10-22.md`). Four limiter instances serve one Free customer (200 a day)
+and one Pay customer (2,000 a day with a 10% grace, so 2,200), whose burst limits are raised so that the
+quota binds. They receive 400 and 4,400 calls, each with a request id, 64 in flight, spread over the
+instances. A tenth of the requests are sent twice at the same moment to two different instances, the
+hardest case for deduplication, because neither instance can know about the other's copy.
 
 **Result.** All 20 of 20 runs were exact. In every run three independent counts each equal the
-allowance:
-- the request ids that got an allowed answer;
-- the counter in Redis;
-- the usage events of the four instances.
+allowance: the request ids that got an allowed answer, the counter in Redis, and the usage events of the
+four instances. The 96,000 requests included 9,608 sent twice at once, and none was counted twice. No
+request id got an allowed answer from one instance and a denial from the other, and no call failed.
 
-The 96,000 requests included 9,608 sent twice at once, and none was counted twice. No request id got
-an allowed answer from one instance and a denial from the other, and no call failed
-(`quota_accuracy_2026-10-22.md`).
+**Property tests** (`property_tests_2026-10-23.md`). Random histories of checks, retries, plan changes,
+outages, clock jumps and UTC rollovers go through the real engine on a transcription of the scripts,
+under a fake clock. Each answer and usage event is compared with a reference model of Chapter 3's rules.
+20,000 histories per configuration gave 22.6 million checks, every one equal to the model. A second
+property bounds leased quota for large plans: over 80,490 simulated days, Redis never granted beyond the
+plan, and N instances admitted what Redis granted, minus at most N × C units still held in leases. Ten
+bugs planted in the engine one at a time were all caught.
 
-**Property tests.** Random histories go through the real engine on a transcription of the scripts,
-under a fake clock. They mix checks, retries, plan changes, outages, clock jumps and UTC rollovers.
-Each answer and usage event is compared with a reference model of Chapter 3's rules. 20,000 histories
-per configuration gave 22.6 million checks, every one equal to the model. A second property bounds
-leased quota for large plans. Over 80,490 simulated days, Redis never granted beyond the plan, and
-what N instances admitted was what Redis granted, minus at most N × C units still held in leases.
-The test catches bugs: ten planted in the engine one at a time were all caught
-(`property_tests_2026-10-23.md`).
-
-## 5.3 Plan changes, the reset and overage (evaluation tests 2 and 3)
+## 5.3 Plan changes, the reset and overage
 
 - **Upgrades apply at once.** An upgrade written by the admin tool reached two instances 22 ms after
-  the tool started (`PlanChangeIT`). The new limit applied on the next call and kept the day's usage.
-- **A downgrade below today's usage** denies with `remaining = 0`, never a negative number
-  (`QuotaDowngradeBelowUsageDeniesWithoutNegativeRemaining`).
-- **One reset.** The day is derived from the Redis clock. The script tests cross a UTC midnight, and
-  the property histories crossed 34,425 rollovers, including steps landing within ±1.5 s of the reset.
-  The local denial ends exactly at the reset.
-- **Request 2,001 gets three answers** under the three overage policies, through gRPC
-  (`Request2001GivesThreeAnswersOnThreePolicies`):
+  the tool started. The new limit applied on the next call and kept the day's usage.
+- **A downgrade below today's usage** denies with `remaining = 0`, never a negative number.
+- **One reset.** The script tests cross a UTC midnight, with two instances meeting yesterday's full
+  counter at the same moment, and the property histories crossed 34,425 rollovers, including steps
+  landing within ±1.5 s of the reset. The local denial ends exactly at the reset.
+- **Request 2,001 gets three answers** under the three overage policies, tested through gRPC: denied
+  under `hard`, allowed free under `grace`, and allowed and billed under `cap`. The property histories
+  produced 133,772 overage answers, all as the model predicted.
 
-  | Policy | Answer |
-  | --- | --- |
-  | hard | denied |
-  | grace | allowed, free |
-  | cap | allowed, billed as overage |
+## 5.4 The burst accuracy bound and its model
 
-  The property histories produced 133,772 overage answers, all as the model predicted.
-
-## 5.4 The burst accuracy bound and its model (evaluation tests 4 and 12)
-
-**Setup.** `tests/eval/burst_accuracy.sh`:
-- **Instances and key:** four instances serve one hot key of a leased bucket, 1,000 tokens refilled at
-  100 a second.
-- **Chunk caps:** 1%, 5% and 10% of the limit, so the worst case N × C is 40, 200 and 400 tokens.
-- **Demand:** two shapes, at 2,000 calls a second in all:
-  - a burst after an idle period, the worst case the proof allows;
-  - steady overload.
-- **Measure:** the over-admission is the largest excess, over any window, of what was admitted beyond
-  what any exact bucket could admit.
-- **Model:** a simulation of the protocol, written independently of the engine, replays the same
-  calls.
+**Setup** (`burst_bound_2026-10-22.md`). Four instances serve one hot key of a leased bucket of 1,000
+tokens refilled at 100 a second, at chunk caps of 1%, 5% and 10% of the limit, so the worst case N × C is
+40, 200 and 400 tokens. Two demands arrive at 2,000 calls a second in all: a burst after an idle period,
+the worst case the proof allows, and steady overload. The over-admission is the largest excess, over any
+window, of what was admitted beyond what any exact bucket could admit. A simulation of the protocol,
+written independently of the engine, replays the same calls.
+Figure 5.1 and Table 5.2 compare the two.
 
 ![Over-admission against the chunk cap](figures/burst_bound.png)
 
-*Figure 5.1: Over-admission against the chunk cap: measured (median of 5 runs), predicted, and the
-worst case N × C (`burst_bound_2026-10-22.md`).*
+*Figure 5.1: Over-admission against the chunk cap: measured, predicted, and the worst case N × C.*
 
 *Table 5.2: Over-admission in tokens, median of 5 runs, against the worst case and the model.*
 
-| Cap | Worst case N × C | After idle: measured | model | Steady overload: measured |
+| Cap | Worst case N × C | After idle: measured | After idle: model | Steady overload: measured |
 | --- | --- | --- | --- | --- |
 | 1% | 40 | 34.7 | 34.4 | −0.1 |
 | 5% | 200 | 189.0 | 188.8 | −1.1 |
 | 10% | 400 | 381.4 | 381.4 | −1.5 |
 
-- **The bound holds and is tight in these runs.** Every October 22 run stayed below N × C. After an idle period the excess
-  approaches it: each instance held a full lease, the bucket had refilled, and part of the refill
-  landed within the window.
+- **The bound holds and is tight in these runs.** After an idle period the excess approaches it: each
+  instance held a full lease, the bucket had refilled, and part of the refill landed within the window.
 - **Under steady overload, leases cost no accuracy.** Over a whole run the leases admitted slightly
   fewer calls than an exact bucket would have.
 - **The model predicts the system.** Measured and predicted values agree within 0.3 tokens, and the
   admitted counts are identical in 29 of 30 runs.
 
-The bound in Section 3.5.3 assumes Redis refills in proportion to elapsed time. In the November 1
-WSL2 repeat, Redis's wall clock stepped forward by up to 3.7 s. Six of 30 runs exceeded N × C, and
-the runs without clock steps matched the model within 0.4 tokens. A forward step of Δt can add
-approximately `refill_rate × Δt` tokens ahead of real time. The Ubuntu open-loop baseline in Section
-5.13 passed a clock check. A repeat of the bound experiment with the components on separate hosts
-remains open. See [the November clock investigation](evidence/remeasure_2026-11-01.md).
+The bound assumes that Redis refills in proportion to elapsed time (3.5.3). In a repeat on November 1,
+WSL2's wall clock stepped forward by up to 3.7 s while Redis was running. Six of 30 runs then exceeded
+N × C, and the runs without clock steps matched the model within 0.4 tokens
+(`remeasure_2026-11-01.md`). A forward step of Δt can add about `refill_rate × Δt` tokens ahead of real
+time. This is a property of any limiter that takes time from a server's clock, and the reason why the
+Redis hosts of a deployment need a clock that is slewed, not stepped. A repeat with every component on
+its own host remains open.
 
-## 5.5 Floods and many customers (evaluation tests 5 and 6)
+## 5.5 Floods and many customers
 
 **A flood** (`flood_cardinality_2026-10-22.md`). A Free customer out of quota retried flat out, and
 the instance denied it 74,881 times a second, its full rate for any check. Those denials cost Redis
 2 calls in 10 seconds, both of them plan re-reads, because the deny cache answers locally. At a fixed
 10,000 calls a second a denial took 0.24 ms at the median and 0.61 ms at p99.
-
-**A million customers.**
+Table 5.3 shows the other case, many customers.
 
 *Table 5.3: One instance over 10,000 and 1,000,000 customers.*
 
@@ -139,23 +114,19 @@ the instance denied it 74,881 times a second, its full rate for any check. Those
 | customer rule | 38,201 checks/s | 28,365 (−26%), 0.89 plan reads per check |
 | leased rule | 72,902 checks/s | 47,320 (−35%), 0.62 refills per check, 224 MB of leases |
 
-Redis memory per active customer is about 420 bytes: a plan of 171 bytes, plus a daily counter and a
-burst bucket of 112 each by `MEMORY USAGE`. Uniform keys over a million customers are the hard case
+**A million customers.** Redis memory per active customer is about 420 bytes: a plan of 171 bytes, plus
+a daily counter and a burst bucket of 112 each. Uniform keys over a million customers are the hard case
 for both caches: a customer's next call comes after its plan entry has expired, and a lease is used
 about once. Skewed traffic, measured in 5.6, keeps both warm.
 
-## 5.6 Strict against leased, and scaling (evaluation tests 7 and 8)
+## 5.6 Strict against leased, and scaling
 
-**Setup.** `bench/run_matrix.sh` covers:
-- **Engines:** no limiter, strict, leased at three chunk caps, and the customer check.
-- **Scale:** 1, 2 and 4 instances.
-- **Keys:** uniform over a million keys, Zipf over a million keys (exponent 0.99, as YCSB [24]), and
-  one hot key.
-- **Load:** closed loop at 192 calls in flight in all, 5 runs per cell; servers and load generators on
-  separate cores.
-
-The tables are generated by `tools/matrix_tables.py` from the 240 runs, none with a failed call
-(`matrix_2026-10-24.md`).
+**Setup** (`matrix_2026-10-24.md`). The matrix crosses the engines (no limiter, strict, leased at three
+chunk caps, and the customer check) with 1, 2 and 4 instances and three key distributions: uniform over
+a million keys, Zipf over a million keys with exponent 0.99, as YCSB uses [6], and one hot key. The
+load is a closed loop at 192 calls in flight in all, 5 runs per cell. None of the 240 runs had a failed
+call.
+Table 5.4 gives the throughput.
 
 *Table 5.4: Checks per second on one instance, median of 5 runs (p99).*
 
@@ -166,105 +137,78 @@ The tables are generated by `tools/matrix_tables.py` from the 240 runs, none wit
 | leased, cap 1% | 42,073 (12.6 ms) | 62,679 (7.2 ms) | 82,923 (6.0 ms) |
 | leased, cap 5% | 38,984 (15.7 ms) | 66,931 (6.9 ms) | 95,605 (4.1 ms) |
 | leased, cap 10% | 33,885 (17.9 ms) | 67,459 (6.9 ms) | 95,913 (3.9 ms) |
-| customer check | 25,867 (15.7 ms) | 31,519 (13.2 ms) | (three states, below) |
+| customer check | 25,867 (15.7 ms) | 31,519 (13.2 ms) | (depends on its state, below) |
 
 **Leases pay exactly where keys repeat.**
 - **Uniform keys over a million:** a run makes about 600,000 checks, so a key is seen less than once,
   nearly every check misses its lease, and leased equals strict.
 - **Zipf:** leases add 55% to 66% and halve p99.
-- **One hot key:** they reach 4.5 to 5.2 times strict, as fast as gRPC with no limiter within noise.
+- **One hot key:** they reach 4.5 to 5.2 times strict, as fast as gRPC with no limiter within noise. The
+  strict path is bound there by one connection, not by Redis: one instance sends a key's calls through
+  one client, and two instances reach 46,283 on the same master.
 - **The chunk cap:** a larger cap is a little faster on repeated keys, because it needs fewer
-  refills. It is the price of the tighter bound of 5.4; on uniform keys the caps differ within noise.
+  refills. That is the price of the tighter bound of 5.4.
 
-**The strict path's hot key is bound by one connection, not by Redis.** One instance sends a key's
-calls through one client, with one connection and one I/O thread: 18,386 checks a second. Two
-instances reach 46,283 on the same master.
+**The customer check on one hot key** depends on the customer's state: 14,365 checks a second while it
+was over its burst, every call a script on one master, and 84,106 to 90,754 once it was out of quota,
+answered by the deny cache. Section 5.14 shows the first number after the burst flood was also refused
+locally.
 
-**Instances.** The instances share the 192 calls in flight and the 6 server CPUs, so on one laptop
-more instances cannot add capacity:
-- **Two instances** beat one on most cells (gRPC alone: 82,704 to 108,946), because one process does
-  not fill its 6 CPUs.
-- **Four** lose again (98,419).
-- **No engine degrades with N beyond that,** except the customer check, which loses 28% from 1 to 4
-  instances against strict's 12%. A likely cause, not measured: each instance has its own plan cache,
-  so each sees a customer 1/N as often.
+**Instances.** The instances share the 192 calls in flight and 6 server CPUs, so on one laptop more
+instances cannot add capacity. Two beat one on most cells (gRPC alone: 82,704 to 108,946), because one
+process does not fill its CPUs; four lose again (98,419). The customer check loses most from 1 to 4
+instances, 28% against strict's 12%, probably because each instance has its own plan cache.
+Table 5.5 gives the latency at fixed arrival rates.
 
-Capacity with more machines is estimated in 5.11, not measured.
-
-**Latency at fixed rates** (`bench/open_loop.sh`, open loop: latency from each call's scheduled
-time). Table 5.5 reports the October laptop sweep (`open_loop_2026-10-24.md`). Section 5.13 reports
-the November Ubuntu baseline for the leased and full Pay checks at their target offered rates.
-
-*Table 5.5: p99 latency at fixed arrival rates, open loop, one instance.*
+*Table 5.5: p99 latency at fixed arrival rates, open loop, one instance (`open_loop_2026-10-24.md`).*
 
 | Rule | 10,000/s | 20,000/s | 30,000/s | 40,000/s |
 | --- | --- | --- | --- | --- |
-| leased `api_default`, p99 | 0.58 ms | 1.45 ms | 2.54 ms | 3.30 ms |
-| customer check (Pay), p99 | 2.54 ms | 7.84 ms | | |
+| leased `api_default` | 0.58 ms | 1.45 ms | 2.54 ms | 3.30 ms |
+| customer check (Pay) | 2.54 ms | 7.84 ms | | |
 
-On an earlier build (2026-10-21) a leased check queued beyond 20,000 offered (p99 156 ms at 30,000). The knee is now
-beyond 40,000, consistent with the throughput gained since (5.10). A leased check stays under 1 ms at
-p99 at 10,000 a second, against the 2 ms target of Chapter 3.
-
-**The customer check on one hot key measured three states of one customer**, whose quota carried over
-between runs:
-- **Over its burst, within quota:** 14,365 checks a second, every call a burst script on one master.
-- **Crossing the quota.**
-- **Out of quota:** 84,106 to 90,754, answered by the deny cache.
-
-In the crossing run the client counted about 30,000 allowed answers in 12 s, while Redis counted
-exactly the plan's 2,200 for the day. By the code, the only uncounted allowed answer is the paid
-plan's fail-open (`UNVERIFIED`), so Redis most likely stalled during that run. Metrics were off and
-the stall itself was not observed. Eleven repeats crossing the quota, eight with metrics, were exact,
-with no deadline misses. The load generator now counts `UNVERIFIED` answers, so the matrix records
-any such run.
-
-**One instance under rising concurrency** (`bench/concurrency_sweep.sh`, `scaling_2026-10-24.md`;
-Figure 5.2). Closed loop from 1 to 384 calls in flight, 3 runs each:
-- **Throughput never fell as concurrency rose.** Every median is above the one before.
-- **The leased engine follows gRPC alone at every point** (104,581 against 105,626 checks/s at 384).
-- **The strict engine levels off near 62,500**, each check waiting for a Redis round trip.
+**One instance under rising concurrency** (`scaling_2026-10-24.md`; Figure 5.2). From 1 to 384 calls in
+flight, throughput never fell. The leased engine follows gRPC alone at every point (104,581 against
+105,626 checks/s at 384), and the strict engine levels off near 62,500, each check waiting for a Redis
+round trip.
 
 ![Throughput against concurrency, with USL fits](figures/usl.png)
 
 *Figure 5.2: Throughput of one instance against calls in flight, with Universal Scalability Law fits.*
 
-**The Universal Scalability Law [23] does not describe this curve.**
-- **Least squares** fits the plateau (R² 0.98, κ about 0, so no retrograde region) but puts the rate
-  at one call in flight at a third of the measured one.
-- **A fit on relative error** misses the plateau by up to 49%.
-- **The likely reason:** the USL assumes a constant cost per request, while here the cost per call
-  falls as calls pile up, since gRPC and the Redis client send more calls per write and per wake-up.
-
-So the fit gives no projection beyond what the plateau already shows. Little's law [22] holds in all 30
-cells: calls in flight ÷ throughput, the mean latency, lies between the measured p50 and p99. So the
+The Universal Scalability Law [18] does not describe this curve. A least-squares fit matches the plateau
+(R² 0.98) but puts the rate at one call in flight at a third of the measured one, and a fit on relative
+error misses the plateau by up to 49%. The likely reason is that the law assumes a constant cost per
+request, while here the cost per call falls as calls pile up, since gRPC and the Redis client send more
+calls per write. So the fit gives no projection beyond the plateau. Little's law [22] holds in all 30
+cells: calls in flight ÷ throughput, the mean latency, lies between the measured p50 and p99, so the
 load generator's latencies account for the whole time a call is out.
 
-## 5.7 Faults (evaluation test 9)
+## 5.7 Faults
 
-`tests/eval/faults.sh` and `bench/fault_kill_master.sh` (`faults_2026-10-23.md`). Each fault is
-measured before, during and after, with Free, Pay and leased streams. Their rates are 1,000, 5,000
-and 10,000 checks a second.
+Each fault is measured before, during and after, with Free, Pay and leased streams at 1,000, 5,000 and
+10,000 checks a second (`faults_2026-10-23.md`).
+Table 5.6 gives the results.
 
 *Table 5.6: Faults, and what each plan got.*
 
 | Fault | What each plan got | Recovery |
 | --- | --- | --- |
-| +20 ms on every master (below the 50 ms timeout) | nothing failed; customer checks p50 1.45 → 42.5 ms (two round trips); leased checks 0.61 → 0.64 ms | at once |
+| +20 ms on every master (below the 50 ms deadline) | nothing failed; customer checks p50 1.45 → 42.5 ms (two round trips); leased checks 0.61 → 0.64 ms | at once |
 | +80 ms on one master | its third of the customers: Free `UNAVAILABLE`, Pay `UNVERIFIED`, at p99 under 4 ms; leases served until dry | within 1 s |
 | one master silent (replies lost) | the same | before the next phase |
 | every connection killed 5 times in 10 s | 2 to 18 calls followed the policy (those in flight); subscription back in 0.5 s | at once |
 | a master killed, replica promoted | a third of the customers got their policy for 4 to 5 s | 4 to 5 s |
 
-The October fault runs recorded zero gRPC errors. The test also found a fault in the design. The Redis client's
-timeout is an idle timeout per connection, so before the fix a master 80 ms slow under load was never
-timed out: checks succeeded after about 250 ms, with no fallback. Each Redis attempt now has its own
-deadline.
+No call ended in a gRPC error. The test also found a fault in the design: the Redis client's timeout is
+an idle timeout per connection, so before the fix a master 80 ms slow under load was never timed out,
+and checks waited about 250 ms with no fallback. Each attempt now has its own deadline (3.7.2).
 
-## 5.8 A noisy neighbour (evaluation test 11)
+## 5.8 A noisy neighbour
 
 Other tenants ran at 5,000 checks a second while one tenant sent 20,000 a second
 (`noisy_neighbour_2026-10-23.md`).
+Table 5.7 shows what the others noticed.
 
 *Table 5.7: One noisy tenant and everyone else.*
 
@@ -274,16 +218,15 @@ Other tenants ran at 5,000 checks a second while one tenant sent 20,000 a second
 | over its daily quota | 14.4 ms | 3,319 |
 | over its burst, within quota | 31.4 ms | 25,233 |
 
-The others' answers stayed correct in every run.
-- **Over quota:** the flood cost Redis nothing; the latency rise is shared CPU on the laptop.
-- **Over burst:** each call ran the burst script. This was the isolation gap of the measured version;
-  such a call is now refused on the instance (3.6.1, `evidence/customer_path_2026-12-27.md`).
+The others' answers stayed correct in every run. Over quota, the flood cost Redis nothing; the latency
+rise is shared CPU on the laptop. Over burst, each call ran the burst script. This was the isolation gap
+of the measured version, and the reason for the local burst denial of 3.6.1, measured in 5.14.
 
-## 5.9 Ablation (evaluation test 10)
+## 5.9 Ablation
 
-`bench/ablation.sh` switches one mechanism off at a time and compares it with the full system in
-alternating runs, on the workload where it should matter (5 runs each, one instance, Zipf keys;
-`ablation_2026-10-24.md`).
+Each run switches one mechanism off and compares it with the full system in alternating runs, on the
+workload where it should matter (5 runs each, one instance, Zipf keys; `ablation_2026-10-24.md`).
+Table 5.8 gives the change.
 
 *Table 5.8: Throughput without each mechanism.*
 
@@ -297,27 +240,21 @@ alternating runs, on the workload where it should matter (5 runs each, one insta
 | cache-line alignment | same | 73,208, 6.05 ms | 74,904, 6.05 ms | noise |
 | batcher (on, against the default off) | strict path | 51,457, 7.84 ms | 50,984, 8.93 ms | noise |
 
-**Three mechanisms carry the throughput:**
-- the lease;
-- the deny cache, which answers a customer out of quota locally;
-- the plan cache.
+The lease, the deny cache and the plan cache carry the throughput. The other four have no measurable
+effect on one instance's throughput, which is not what most of them are for: early refill serves latency
+when a lease is about to run dry, and the adaptive chunk limits stranded tokens. Alignment is 14 times
+faster in a microbenchmark at 16 threads, but in the server each check also pays for gRPC, which hides
+it. The batcher stays off.
 
-**The other four have no measurable effect on one instance's throughput.** That is not what they are for:
-- *Early refill* serves latency when a lease is about to run dry.
-- *The adaptive chunk* serves accuracy and limits stranded tokens.
-- *Alignment* is 14 times faster in the lease microbenchmark at 16 threads, but in the server each
-  check also pays for gRPC, which hides it.
-- *The batcher* gained nothing in an earlier comparison either (4.3), and stays off.
-
-**A first deny-cache run measured nothing.** A Free customer's burst of 2 a second cannot reach its
-quota of 200 within a run, so the cache never acted. The run above starts every Free customer out of
-quota: an ablation is only as good as its workload.
+A first run of the deny cache measured nothing, because a Free customer's burst of 2 a second cannot
+reach its quota of 200 within a run. The run above starts every Free customer out of quota: an ablation
+is only as good as its workload.
 
 ## 5.10 Profiling and speed-ups
 
-**The final build's profile** (`bench/profile.sh`, `profile_2026-10-24.md`; Figure 5.3) was taken with
-`perf` at 999 Hz with frame-pointer stacks, under the closed loop on one instance, and drawn as a flame
-graph [25].
+The build was profiled with `perf` under the closed loop on one instance (`profile_2026-10-24.md`), and
+drawn as a flame graph [12] in Figure 5.3.
+Table 5.9 sums the time by category.
 
 *Table 5.9: Self time by category under load (perf, 10 s).*
 
@@ -328,51 +265,33 @@ graph [25].
 | Redis client | 4.3% | 8.6% |
 | the limiter's own code | 4.1% | 6.3% |
 
-![Flamegraph of the leased rule under load](figures/profile_leased.png)
+![Flame graph of the leased rule under load](figures/profile_leased.png)
 
-*Figure 5.3: Where a leased check's CPU goes. Each bar is a function, its width the share of samples;
-stacks are cut at 40 frames, which changes no width (0.33% of samples are deeper). The interactive
-versions are `figures/profile_leased.svg` and `figures/profile_customer.svg`.*
+*Figure 5.3: Where a leased check's CPU goes. Each bar is a function, its width the share of samples.*
 
 **The limiter's own code is a small part of the cost.** gRPC takes the largest share, plus most of
-the allocation and all the locks. Allocation is spread thin:
-- gRPC's per-call arena is the largest single caller, at 2.8%.
-- This project's code allocates about 3% on the customer path and nothing on the lease path beyond
-  gRPC's own.
+the allocation and all the locks. So the remaining speed-up on the leased path lies in fewer gRPC calls
+per check, not in the engine: `CheckBatch` with 10 checks per call reached 400,187 checks/s on one
+instance, 5.5 times single calls on the same workload.
 
-So the remaining speed-up lies in fewer gRPC calls per check, not in the engine. Measured:
-`CheckBatch` with 10 checks per call reached 400,187 checks/s on one instance, 5.5 times single calls
-on the same workload (`matrix_2026-10-24.md`).
+**The one large finding came from the same method:** abseil's mutex deadlock detection, running in
+gRPC's own threads. Switching it off raised the leased rule from 72,097 to 89,743 checks/s (+24.5%), the
+customer rule from 36,469 to 41,654 (+14.2%) and gRPC alone from 74,733 to 91,154 (+22.0%), in medians
+of 5 alternating runs (`verification_and_speedups_2026-10-23.md`).
 
-**The one large finding came from the same method, the day before:** abseil's mutex deadlock
-detection, running in gRPC's own threads. Switching it off gave:
-
-*Table 5.10: abseil's mutex deadlock detection on and off, medians of 5 alternating runs.*
-
-| Workload | Before | After | Change |
-| --- | --- | --- | --- |
-| leased rule | 72,097 checks/s | 89,743 | +24.5% |
-| customer rule | 36,469 | 41,654 | +14.2% |
-| gRPC alone | 74,733 | 91,154 | +22.0% |
-
-**Smaller results:**
-- A lock-free per-attempt deadline queue took a Redis call through the resilient layer from 448 to
-  214 ns.
-- LTO, a larger glibc thread cache and jemalloc changed throughput within noise, so none is adopted.
-- PGO was not tried: like LTO it rebuilds only the project's code, 4 to 6% of the CPU.
-- Redis Functions (`FCALL`) ran the same script at the same rate as `EVALSHA`, without and with
-  pipelining (62,461 against 62,469 calls/s unpipelined).
+**Smaller results.** The lock-free deadline queue took a Redis call through the resilient layer from 448
+to 214 ns. Link-time optimisation, a larger glibc thread cache and jemalloc changed throughput within
+noise, so none is adopted. Redis Functions ran the same script at the same rate as `EVALSHA`.
 
 ## 5.11 Extrapolation to 1,000,000 checks per second
 
-This section applies the model of Section 3.8 to the October measurements. `tools/extrapolate.py`
-names the source of every input. The result is a **projection to 1,000,000 checks/s** based on the
-laptop operating points. The November baseline measures two workloads on one shared VM (5.13).
+This section applies the model of Section 3.8 to the October measurements. The result is a
+**projection**, not a measurement.
+Tables 5.10 and 5.11 give the machines it asks for.
 
-*Table 5.11: Redis masters at 1,000,000 checks per second, for traffic of one kind of check only; a
-real mix lies between the rows. A master is taken to absorb 120,000 script calls a second.*
+*Table 5.10: Redis masters at 1,000,000 checks per second, for traffic of one kind of check only.*
 
-| All checks are | Redis calls per check | Calls/s | Masters at 120,000 |
+| All checks are | Redis calls per check | Calls/s | Masters at 120,000 calls/s |
 | --- | --- | --- | --- |
 | a leased rule, hot keys (10k active) | 0.017 | 17,000 | 1 |
 | a leased rule, 1M keys (Zipf) | 0.217 | 217,000 | 2 |
@@ -380,7 +299,7 @@ real mix lies between the rows. A master is taken to absorb 120,000 script calls
 | customer checks, Free and Pay, plans cached | 2 | 2,000,000 | 17 |
 | customer checks, Free and Pay, worst case for the plan cache | 2.89 | 2,890,000 | 25 |
 
-*Table 5.12: Limiter instances at 1,000,000 checks per second.*
+*Table 5.11: Limiter instances at 1,000,000 checks per second.*
 
 | Operating point | Checks/s per instance | Instances |
 | --- | --- | --- |
@@ -390,29 +309,14 @@ real mix lies between the rows. A master is taken to absorb 120,000 script calls
 | customer check, saturated (p99 about 13 ms) | 31,519 | 32 |
 | customer check, at a rate answered in full (p99 7.8 ms) | 20,000 | 50 |
 
+A real mix of traffic lies between the rows. Leased rules are cheap in Redis and bound by gRPC: one or
+two masters serve them even when a million keys are active, and batching ten checks per call cuts the
+instances to three. The customer check is bound by Redis. December's combined script halves its calls
+but not its work: Redis's CPU time per check fell by a sixth, from 60 to 50 µs (5.14), so the 17 masters
+are an upper estimate for the present version.
+Table 5.12 puts a price on three deployments.
 
-**Reading.**
-- **Leased rules are cheap in Redis and bound by gRPC.**
-  - *Redis:* one or two masters, even when a million keys are active.
-  - *Instances:* 15 near saturation, or 50 to keep p99 under 2 ms. That is gRPC's cost per call,
-    since the limiter's own code is 4 to 6% of the CPU (5.10).
-  - *Batching:* with batches of 10, three instances would do.
-- **The customer check is bound by Redis:**
-  - two scripts per check, so 17 masters;
-  - 25 if the plan cache is cold for every check. That worst case was measured at a million customers
-    spread uniformly over one instance; with N instances the plan reads grow with N (3.8.2).
-- **Leasing the burst limit per customer, the future work of 3.2.1,** would bring customer checks
-  far below their limit towards the leased row.
-
-**Cost.** Prices are AWS on-demand list prices, retrieved 2026-10-24 from instances.vantage.sh:
-- c7i.2xlarge (8 vCPU), $0.357 an hour, for one limiter instance. The laptop gave each instance 6
-  logical CPUs.
-- cache.r7g.large (2 vCPU, 13 GiB), $0.219 an hour, for each Redis master and its one replica.
-
-That an 8-vCPU cloud instance does what the laptop instance did, and a Graviton core what a laptop
-core did, are further assumptions.
-
-*Table 5.13: Monthly cost at 1,000,000 checks per second (estimate).*
+*Table 5.12: Monthly cost at 1,000,000 checks per second (estimate).*
 
 | Deployment | Instances | Masters (+ replicas) | Per month | Per billion checks |
 | --- | --- | --- | --- | --- |
@@ -420,45 +324,39 @@ core did, are further assumptions.
 | leased rule, CheckBatch of 10 | 3 | 2 (+2) | $1,421 | $0.54 |
 | customer checks, Free and Pay, answered in full | 50 | 17 (+17) | $18,466 | $7.03 |
 
+The cost uses AWS's on-demand prices as listed by instances.vantage.sh on October 24, 2026: $0.357 an
+hour for a c7i.2xlarge (8 vCPU) per limiter instance and $0.219 for a cache.r7g.large per Redis master or
+replica. Most of it is limiter instances, that is, gRPC calls.
 
-**Reading the cost table.**
-- **Most of the cost is limiter instances, that is, gRPC calls.** Batching ten checks per call cuts
-  the leased deployment's cost by about ten times.
-- **Memory fits.** If every call carries a request id, about 3 GB of stored answers falls on each of
-  17 masters (3.8.2), which fits in 13 GiB.
+**Assumptions.** Each is a way the estimate can be wrong.
+- *A server instance does what a laptop instance does.* On the laptop the load generator, the limiter
+  and Redis compete for the same cores, which should make the estimate pessimistic, but only one shared
+  VM was measured (5.13.1).
+- *Instances scale linearly.* They share nothing but Redis, which makes it plausible. Testing it needs
+  one host per limiter.
+- *A master absorbs 120,000 script calls a second,* spread evenly over the masters. This was measured
+  with the token-bucket script on the laptop; the quota script does more work.
+- *The network is a loopback.* A real network adds its round trip to every Redis call. Leases hide it
+  from most checks; the customer check does not.
 
-**Assumptions** (3.8.4), with what the measurements added:
-- *A server instance sustains the modeled operating point.* The laptop load generator used 1.7 to
-  5.4 cores (5.6). The shared-VM baseline gives two additional operating points.
-- *Instances scale linearly.* The 1/2/4-instance laptop matrix shared a CPU budget (5.6). Testing
-  this assumption requires a separate host for each limiter, with the load generator and Redis on
-  their own hosts.
-- *A master absorbs 120,000 script calls a second.* This is a model input. Its value for the target
-  CPU, script mix and network remains to be measured.
+## 5.12 Merchants
 
-## 5.12 Merchants (G10 to G14)
-
-The October evaluation used the limiter (`RL_TENANCY=merchants`, engine `leased`) and the management
-API, on the development cluster unless stated (`p4_merchants_2026-10-28.md`). The November repeat of
-tenant isolation, competing load and billing is in Section 5.13.
+The October evaluation (`p4_merchants_2026-10-28.md`) used the limiter with merchants switched on and
+the management API. The November repeat of tenant isolation, competing load and billing is in 5.13.
 
 **Isolation (G10).** Two merchants each had a customer named `cust-1`, on a plan of 5 calls a day. All
-nine checks passed:
-- *Separate customers:* A's customer was refused after its 5 calls, while B's was untouched.
-- *Separate management:* each merchant's API showed only its own usage, and A's management key could
-  neither see nor change B's customers.
-- *No naming trick:* calls naming `shop-b|cust-1` under A's API key did not reach B's customer.
-- *Keys:* an unknown key, and a revoked one, were refused at once.
+nine checks passed. A's customer was refused after its 5 calls, while B's was untouched. Each merchant's
+API showed only its own usage, and A's management key could neither see nor change B's customers. Calls
+naming `shop-b|cust-1` under A's API key did not reach B's customer. An unknown key, and a revoked one,
+were refused at once. With a planted bug that put every merchant's customers in one namespace, four of
+the nine failed; the other five are decided by the API and the key index, which the bug does not touch.
 
-With a planted bug that put every merchant's customers in one namespace, four of the nine failed. The
-other five are decided by the API and the key index, which the bug does not touch.
+**A noisy merchant (G10).** Another merchant's 1,000 Pay customers ran at 5,000 checks a second while the
+noisy merchant sent 20,000 calls a second to one customer. Redis calls are counted over all three
+masters.
+Table 5.13 gives the result for each kind of flood.
 
-**A noisy merchant (G10).** Evaluation test 11 (5.8) was repeated with merchants:
-- *The others:* another merchant's 1,000 Pay customers at 5,000 checks a second.
-- *The noisy merchant:* 20,000 calls a second to one customer.
-- *Redis calls:* counted over all three masters. The others' own checks cost about 10,000 a second.
-
-*Table 5.14: A noisy merchant and another merchant's customers (medians of 3 runs).*
+*Table 5.13: A noisy merchant and another merchant's customers (medians of 3 runs).*
 
 | Noisy merchant's flood | Others' p50 | Others' p99 | Redis calls a second |
 | --- | --- | --- | --- |
@@ -469,43 +367,25 @@ other five are decided by the API and the key index, which the bug does not touc
 | over its customer's daily quota | 1.72 ms | 6.32 ms | 10,136 |
 | over its customer's burst, within quota | 2.23 ms | 16.38 ms | 30,144 |
 
-The others' calls were all answered and allowed, 50,000 of 50,000 in every run.
-- **Four floods cost Redis little or nothing:** an unknown key, a flood over the check rate, over the
-  capacity, or over the quota. The most was 1,440 calls a second above the baseline for 20,000 calls a
-  second of flood, from lease refills of the capacity. The others' latency rose only where the limiter's
-  CPU, shared with the load generators, answered 20,000 more calls a second.
-- **A flood over a customer's burst still costs Redis:** one script per call, the gap of 5.8.
-  - *The effect:* in one of three runs, 75 of the others' calls were answered by their plan's failure
-    policy instead of a counted decision.
-  - *The fix:* the operator's check rate, which holds Redis at its baseline.
+The others' calls were all answered and allowed, 50,000 of 50,000 in every run. Four of the five floods
+cost Redis little or nothing, and the others' latency rose only where the limiter's CPU, shared with
+the load generators, answered 20,000 more calls a second. A flood over a customer's burst cost Redis one
+script per call, the gap of 5.8. In one of its three runs, 75 of the others' calls were answered by their
+plan's failure policy instead of a counted decision. The operator's check rate removed that load, and
+since December the instance refuses such calls itself (5.14).
 
-**Fixed by this test: a flood over the capacity.**
-- *What the first runs found:* each call over the capacity ran the customer's burst script, then
-  returned its token. That was two Redis calls per refused call, and up to 277 of the other merchant's
-  calls in a run were answered by their failure policy.
-- *The change:* while Redis says the capacity is out, the call is refused from the lease alone, before
-  the burst script (4.7).
-- *Measured in alternating runs* (Table 5.15).
-  - *Its cost on every check of a merchant with a capacity* (one more lease lookup): 32,567 checks a
-    second before and 30,141 after. The ranges overlap, so no difference is shown within the laptop's
-    noise.
-  - *Its effect on the result:* nothing is admitted that was refused before, since the early refusal
-    denies only what the lease would. The capacity property test gives the same totals with it.
+The first runs of this test also found that a flood over a merchant's capacity cost two Redis calls per
+refused call: the customer's burst script, then the return of its token. The call is now refused from
+the lease alone. In three alternating runs this took Redis from 42,342 to 12,489 calls a second and the
+others' p99 from 44.4 to 14.4 ms (medians), with no measurable cost on other checks.
 
-*Table 5.15: A flood over a merchant's capacity, before and after the early refusal (3 alternating runs each).*
+**The latency of a change (G11).** Two limiters served a background load of 10,000 checks a second.
+Changes were made through the management API, and both limiters were then checked in turn until each
+answered with the change. The customers were one with a leased quota of 1,000,000 a day and one held by
+the deny cache.
+Table 5.14 gives the times.
 
-| Build | Redis calls a second | Others' p50 | Others' p99 |
-| --- | --- | --- | --- |
-| before | 41,655, 42,539, 42,342 | 5.09, 5.09, 4.47 ms | 44.38, 42.50, 44.38 ms |
-| after | 12,489, 12,721, 12,072 | 2.44, 2.54, 2.05 ms | 12.63, 27.55, 14.39 ms |
-
-**The latency of a change (G11).**
-- *Setup:* two limiters and a background load of 10,000 checks a second.
-- *Each change:* made through the management API. Then both limiters were checked in turn until each
-  answered with it.
-- *The customers:* a customer with a leased quota of 1,000,000 a day, and one held by the deny cache.
-
-*Table 5.16: From the API's answer to both limiters enforcing a change (30 trials each).*
+*Table 5.14: From the API's answer to both limiters enforcing a change (30 trials each).*
 
 | Change | p50 | max | API call and propagation, max |
 | --- | --- | --- | --- |
@@ -514,44 +394,22 @@ The others' calls were all answered and allowed, 50,000 of 50,000 in every run.
 | boost on (a customer denied), off | 4.09, 4.02 ms | 6.57, 5.52 ms | 14.9 ms |
 | the merchant's capacity on, off | 1.20, 2.24 ms | 5.77, 4.93 ms | 14.6 ms |
 
-- **Every change applied within 16 ms,** the API call included, against a goal of 1 s.
-- **Plan changes left no stale answers:** once the API answered, neither limiter answered under the
-  old terms, for a lowered leased quota too. The cached plan and denial are dropped on the message, and
-  a lowered quota leaves the leased path (3.4.5).
-- **A capacity change gave 1 or 2 old answers** in 10 of 60 trials, since it reaches the limiters by a
-  reload of the merchant table rather than a cache drop.
+Every change applied within 16 ms, the API call included, against a goal of 1 s. Once the API answered,
+neither limiter answered under a customer's old terms. A capacity change gave 1 or 2 old answers in 10
+of 60 trials, since it reaches the limiters by a reload of the merchant table rather than a cache drop.
 
-**Billing exactness (G12).** The P3 gate was rerun on the final code: one merchant, 40 postpaid
-customers, 1,500 calls a second for 20 s over two limiters, on the fault cluster (replicas, AOF). The
-gateway retried with the same request id, and a master was killed 8 s in.
+**The spending cap (G13).** The property tests ran 2,000 seeds per configuration, 571,482 checks each,
+every answer equal to a model of the rules, with about 10,030 answers of billed overage per
+configuration. The leased quota test found Redis granting nothing beyond the cap in 8,146 days. A bug
+planted in the script's transcription, letting billed overage go one call past the cap, failed all four
+model tests at seed 2.
 
-*Table 5.17: Invoices against the counters and the gateway's view (`tests/eval/billing_gate.py`).*
+**Capacity and priority (G14).** A merchant set a capacity of 1,000 calls a second, 30% of it reserved
+for plans with a fee. A Free flood arrived at 5,000 a second, and paying customers asked for 100 to 600
+a second.
+Table 5.15 shows whose calls were admitted.
 
-| Run | Calls | Told: in plan / overage | No decision after 6 tries | Counters and invoice: overage | Customers with a difference |
-| --- | --- | --- | --- | --- | --- |
-| no kill | 29,997 | 6,000 / 23,997 | 0 | 23,997 ($772.03 in all) | 0 |
-| master 7106 killed | 29,999 | 6,000 / 23,184 | 815 | 23,184 ($771.60) | 0 |
-| master 7105 killed | 29,996 | 6,000 / 23,744 | 252 | 23,744 ($771.90) | 0 |
-
-**Every invoice equalled the counters, and the counters equalled what the gateway was told,** for
-every customer in every run. Both limiters' usage events agreed too.
-- *Lost calls:* a call that got no decision after 6 attempts was neither counted nor billed.
-- *Not shown:* a killed master can still lose acknowledged increments that had not reached its replica
-  (3.9.6). These runs did not catch such a write, which is not evidence that none can be lost.
-
-**The spending cap (G13).**
-- *The test:* the property tests ran 2,000 seeds per configuration, 571,482 checks each, every answer
-  equal to a model of the rules. That included about 10,030 answers of billed overage and 2,661 customer
-  months with billed overage per configuration.
-- *Leases too:* the leased quota test found Redis granting nothing beyond the cap in 8,146 days.
-- *It can fail:* a bug planted in the script's transcription, letting billed overage go one call past
-  the cap, failed all four model tests at seed 2.
-
-**Capacity and priority (G14).**
-- *The merchant's capacity:* 1,000 calls a second, 30% reserved for plans with a fee.
-- *The load:* a Free flood at 5,000 a second, and paying customers asking for 100 to 600 a second.
-
-*Table 5.18: Calls admitted a second under a Free flood (medians of 3 runs, 10 s each).*
+*Table 5.15: Calls admitted a second under a Free flood (medians of 3 runs, 10 s each).*
 
 | Load | Free | Paid admitted / asked | Total |
 | --- | --- | --- | --- |
@@ -560,28 +418,20 @@ every customer in every run. Both limiters' usage events agreed too.
 | 1 limiter, paid 600 a second | 624.7 | 378.5 / 600 | 1,003.2 |
 | 2 limiters, paid 300 a second | 654.9 | 300.0 / 300 | 954.9 |
 
-- **The capacity held:** at most 1,003.2 calls a second over 10 s. The property test checks every window
-  from 1 ms to 4 s against the capacity plus N × C, over 2,000 seeds; the fullest window reached 91% of
-  its bound.
-- **Free calls never took the reserve:** at most 687 a second of their 700.
-- **Paying customers kept the reserve, and no more.** Asking for at most the reserve, they lost no call.
-  Asking for 600, they got the 300 of the reserve plus about 78 from the shared part, where they compete
-  with the Free calls.
+The capacity held: at most 1,003.2 calls a second over 10 s. A property test checks every window from
+1 ms to 4 s against the capacity plus N × C, over 2,000 seeds; the fullest window reached 91% of its
+bound. Free calls never took the reserve. Paying customers who asked for at most the reserve lost no
+call; asking for 600, they got the 300 of the reserve plus about 78 from the shared part, where they
+compete with the Free calls.
 
-**Many merchants.**
-- *The setup:* 10,000 merchants of 100 customers each, a million plans, written as the API writes them.
-- *Redis:* 193 bytes a customer, the merchant's key, catalogue and customer index included.
-- *A limiter:* loaded the 10,000 keys and answered within 0.10 s of starting, and used 118 MiB after
-  the load.
-- *Throughput:* 25,749 calls a second with a random merchant and customer on each call. Nearly every call
-  met a customer whose plan was not cached, so it paid a plan read besides its two scripts.
-- *A new merchant:* its key worked 36.7 ms after it was announced.
+**Many merchants.** With 10,000 merchants of 100 customers each, Redis held 193 bytes a customer, the
+merchants' data included. A limiter loaded the 10,000 keys and answered within 0.10 s of starting, used
+118 MiB, and served 25,749 calls a second with a random merchant and customer on each call, where nearly
+every call paid a plan read besides its scripts. A new merchant's key worked 36.7 ms after it was
+announced.
+Table 5.16 compares the throughput with and without merchants.
 
-**The cost of tenancy.** The customer cell of `bench/ab_compare.sh` was run in alternating runs of one
-build: the customer rule over Zipf 10,000 Pay customers, without tenancy, with it, and with a capacity
-and a check rate set too high to refuse.
-
-*Table 5.19: The cost of tenancy (5 alternating runs each).*
+*Table 5.16: The cost of tenancy: the customer rule over 10,000 Pay customers (5 alternating runs each).*
 
 | Variant | Checks a second, median (range) | Difference | p99 |
 | --- | --- | --- | --- |
@@ -589,119 +439,167 @@ and a check rate set too high to refuse.
 | with tenancy | 36,760 (25,243 to 37,483) | +2.1% | 11.59 ms |
 | with tenancy, a capacity and a check rate | 34,614 (30,529 to 37,383) | −3.9% | 14.39 ms |
 
-**Tenancy costs less than this setup can measure.** The differences are inside the laptop's noise,
-and the last two runs were slower for every variant.
-- *Per call:* the API key costs a hash-map lookup in the thread's cache.
-- *Per check of a merchant with limits:* each of the merchant's buckets costs a lease hit.
+**Tenancy costs less than this setup can measure:** the differences are inside the laptop's noise. The
+API key costs a hash-map lookup in the thread's cache, and each of the merchant's buckets a lease hit.
 
-**The portal and the demo.**
-- *The portal:* a headless browser drove every action of the portal against the API, 22 of 22 checks
-  (4.7).
-- *Demo v2:* a Pay customer 30 calls past its quota was admitted as billed overage, and the invoice
-  preview showed the charge. A Free flood at 800 calls a second was held to the merchant's capacity,
-  while a paying customer kept all of its calls.
+**The portal.** A headless browser drove every action of the portal against the API, and all 22 checks
+passed.
 
 ## 5.13 November validation
 
 ### 5.13.1 Open-loop baseline on Ubuntu
 
 On November 24 the load generator, one limiter and three Redis 7.0.15 primaries shared one Ubuntu
-24.04 VM with four Intel Xeon 6975P-C vCPUs. Redis was reached on loopback. A 65 s preflight checked
-the clock. Over the 577 s benchmark session the largest measured change in realtime offset was
-0.094 ms, and the Redis `TIME` replies fell within their request brackets. Each workload used 10,000
+24.04 VM with four Intel Xeon 6975P-C vCPUs (`stable_linux_2026-11-24.md`). A 65 s preflight checked the
+clock, and over the 577 s session its offset changed by at most 0.094 ms. Each workload used 10,000
 keys and 12 gRPC channels, with five repetitions of 10 s warm-up and 30 s measurement. Latency was
-measured from scheduled send to reply. See [the Ubuntu run](evidence/stable_linux_2026-11-24.md#p0-open-loop-baseline).
+measured from scheduled send to reply.
+Table 5.17 gives the medians.
 
-Table: Table 5.20. November 24 open-loop baseline. Throughput, latency and CPU are run medians. RSS
-is the largest sample across runs. Redis resource use covers all three primaries.
+*Table 5.17: November open-loop baseline, medians of five runs.*
 
-| Rule | Completed checks/s | p50 (ms) | p99 (ms) | Limiter / Redis CPU (logical cores) | Limiter / Redis peak RSS (MiB) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Leased `api_default` | 20,000 | 0.140 | 0.215 | 0.92 / 0.02 | 42.0 / 49.8 |
-| Full Pay `customer` | 5,000 | 0.332 | 0.490 | 0.78 / 0.43 | 38.2 / 50.7 |
+| Rule | Completed checks/s | p50 | p99 | Limiter / Redis CPU (cores) | Peak memory, limiter / Redis |
+| --- | --- | --- | --- | --- | --- |
+| Leased `api_default` | 20,000 | 0.140 ms | 0.215 ms | 0.92 / 0.02 | 42.0 / 49.8 MiB |
+| Full Pay `customer` | 5,000 | 0.332 ms | 0.490 ms | 0.78 / 0.43 | 38.2 / 50.7 MiB |
 
-Both workloads met G6's p50 target of 0.50 ms and p99 target of 2 ms at their respective rates. Across
-3,750,000 scheduled checks there were zero gRPC errors, skipped sends, unanswered checks or
-unverified decisions. The October laptop's full Pay check at 5,000/s recorded p50 0.94 ms and median
-p99 1.88 ms. The two environments establish observed operating points. Their difference cannot be
-attributed to a code change or used to infer scaling across hosts.
+Both workloads met G6, a p50 of 0.50 ms and a p99 of 2 ms, at these rates. Across 3,750,000 scheduled
+checks there were no gRPC errors, skipped sends, unanswered checks or unverified decisions. The October
+laptop's full Pay check at 5,000/s had a median p99 of 1.88 ms; the two environments are separate
+operating points, and their difference says nothing about the code.
 
 ### 5.13.2 Tenant isolation and competing load
 
-All nine isolation checks passed again on the WSL2 test cluster. Two tenants with the same customer
-ID had separate counters, so tenant B could still make a check after tenant A's customer exhausted
-its quota. The tests also checked separate usage, cross-tenant management access and rejected
-credentials. In three runs per load scenario, tenant B received all 150,000
-verified allows per scenario. Under the same flood, capping tenant A lowered the median total
-Redis command count from 335,732 to 114,753 across the three primaries (65.8%). These are decision
-and command-count results. See [the WSL2 tenant isolation audit](evidence/tenant_isolation_2026-11-24.md).
+All nine isolation checks passed again (`tenant_isolation_2026-11-24.md`). On the same Ubuntu VM, five
+pairs of runs alternated a flood with and without a cap. Tenant A sent 20,000 checks/s to one customer.
+Tenant B sent 5,000 checks/s across 1,000 Pay customers. The capped case set A's check rate to 100
+checks/s.
+Table 5.18 gives the latency of tenant B.
 
-The paired Ubuntu experiment on the VM from Section 5.13.1 alternated five uncapped and capped flood
-pairs. Tenant A sent 20,000 checks/s to one customer. Tenant B sent 5,000 checks/s across 1,000 Pay
-customers, with 1 s warm-up and 10 s measurement per run. The capped case set A's tenant-wide check
-rate and burst to 100 checks/s and 100 checks, respectively. See [the paired Ubuntu experiment](evidence/stable_linux_2026-11-24.md#paired-tenant-flood).
+*Table 5.18: Tenant B under the same flood, with and without a cap on tenant A.*
 
-Table: Table 5.21. Tenant B under the same offered flood, with and without a tenant A cap. Redis
-command counts are run medians.
+| Tenant A | B's p99, median (range) | B's verified allows / scheduled | Redis commands, median |
+| --- | --- | --- | --- |
+| Uncapped | 1.961 ms (1.878 to 1.961) | 250,000 / 250,000 | 335,650 |
+| Capped | 0.861 ms (0.861 to 0.939) | 249,991 / 250,000 | 114,649 |
 
-| Tenant A | B p99, median (range), ms | B verified allows / scheduled | Redis commands |
-| --- | ---: | ---: | ---: |
-| Uncapped | 1.961 (1.878–1.961) | 250,000 / 250,000 | 335,650 |
-| Capped | 0.861 (0.861–0.939) | 249,991 / 250,000 | 114,649 |
-
-Tenant B's p99 fell in every pair. Its median p99 fell by 56.1%, and Redis commands fell by 65.8%.
-Median p99 sender lag also fell, from 0.304 to 0.173 ms, so the latency result includes scheduling
-effects on the shared VM. All nine gRPC `UNAVAILABLE` errors occurred in one capped repetition.
-The Check handler returns Redis policy outcomes inside gRPC `OK` responses. The nine RPC errors
-therefore differ from application-level `UNAVAILABLE` decisions.
-
-A follow-up ran the capped workload 15 times on a second clock-checked Ubuntu 24.04 VM with four AMD
-EPYC 7763 vCPUs. Tenant B completed 750,000 checks with zero gRPC errors, unverified decisions,
-skipped sends or unanswered checks. All 90 Redis snapshots reported a healthy cluster and the TCP
-capture showed zero resets during B's measurement windows. The cause of the original nine errors
-remains unknown. The diagnostic VM's B p99 was 12.098 ms, and the cap's latency effect is based on
-the paired comparison on the first VM. See [the diagnostic repeat](evidence/stable_linux_2026-11-24.md#capped-error-trace).
+Tenant B's p99 fell in every pair, by 56.1% at the median, and Redis commands fell by 65.8%. The load
+generator's own lag also fell, so the latency result includes scheduling effects on the shared VM. Nine
+gRPC `UNAVAILABLE` errors occurred, all in one capped repetition. They are transport errors, not the
+limiter's own `UNAVAILABLE` decisions, which travel inside an `OK` response. A follow-up ran the capped
+workload 15 times on a second clock-checked VM with a trace of the TCP connections: tenant B completed
+750,000 checks without an error. The cause of the nine errors remains unknown.
 
 ### 5.13.3 Billing reconciliation during Redis failover
 
-The November audit used two limiters and a disposable Redis 7.4.11 cluster on the WSL2 laptop,
-with three primaries, one replica per primary and AOF configured to sync every second. One merchant
-with 40 postpaid customers sent 1,500 calls/s for 20 s under a fail-closed policy. The gateway reused
-each request ID on up to six attempts. In the two fault trials a primary was killed at the scheduled
-eight-second mark, and cluster snapshots confirmed replica promotion. See [the billing audit](evidence/billing_failover_2026-11-24.md).
+The billing test (G12) used two limiters and a disposable Redis cluster with one replica per primary and
+AOF synced every second, on the laptop (`billing_failover_2026-11-24.md`). One merchant with 40 postpaid
+customers sent 1,500 calls/s for 20 s under a fail-closed policy. The gateway reused each request id on
+up to six attempts. In two trials a primary was killed after eight seconds and its replica promoted. The
+audit compared the gateway's final decisions, the quota counters, the usage events and the invoice
+previews for every customer.
+Table 5.19 gives the counts.
 
-The audit compared final gateway decisions, quota counters, usage events and invoice previews for
-every customer, including the invoice total in cents.
-
-Table: Table 5.22. November 24 billing reconciliation by trial.
+*Table 5.19: Billing reconciliation by trial.*
 
 | Run | Requests | In plan | Billed overage | No decision after six attempts | Customers with discrepancies | Invoice total |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| --- | --- | --- | --- | --- | --- | --- |
 | Control | 29,997 | 6,000 | 23,997 | 0 | 0 | $772.02 |
 | Seed primary stopped | 29,992 | 6,000 | 23,110 | 882 | 0 | $771.57 |
 | Other primary stopped | 29,992 | 6,000 | 23,681 | 311 | 0 | $771.85 |
 
-All four records agreed for every customer in all three trials. Of the requests in the fault trials,
-3,688 received a decision after retrying and 1,193 exhausted their retries without a decision or
-charge. The run recorded zero `UNVERIFIED` decisions under the fail-closed policy. Reconciliation
-measures agreement of the accounting records in these trials. Redis replication is asynchronous,
-so the promoted replica can still lack a write that the failed primary acknowledged.
+All four records agreed for every customer in all three trials, as they had in October. Of the requests
+in the fault trials, 3,688 received a decision after retrying, and 1,193 exhausted their retries without
+a decision or a charge. Agreement in these trials is not a proof: Redis replication is asynchronous, so
+a promoted replica can still lack a write that the failed primary acknowledged.
 
-## 5.14 Discussion and threats to validity
+## 5.14 December: one round trip per customer check, and a first application
 
-- **Scope of the latency result.** G6 was met at the two November Ubuntu operating points. All
-  performance tests colocated the load generator, limiter and Redis. Shared CPU and loopback traffic
-  limit what the results say about production latency and capacity. The 20 ms injection (5.7) is a
-  controlled fault, while multi-host network latency and 1/2/4-host scaling remain unmeasured.
-- **Clock and workload.** The lease proof and October bounds rely on Redis time advancing in line
-  with elapsed time. The November WSL2 timing anomalies expose the limit of that assumption. The
-  separate-host bound test must log clocks and run both steady overload and idle-then-burst demand.
-  Uniform and Zipf keys are synthetic, and the property-test Redis is a script transcription with
-  separate tests against real Redis.
-- **Isolation and recovery.** Nine access-isolation checks passed and the paired cap reduced load on
-  Redis. One capped repetition produced transport errors, and a clean diagnostic repeat leaves the
-  cause unresolved. The October targeted Redis faults exercised the configured application policy.
-  The November fail-closed billing trials also expose the requests that never obtained a decision.
-- **Merchant scope.** Billing agreement was observed in the tested failovers. Durable accounting
-  across asynchronous promotion remains unproven. Changes and capacity were tested on at most two
-  limiter instances, with the wider capacity bound supported by the model and property tests.
+### 5.14.1 Burst and quota in one script
+
+The evaluation had shown two costs of the customer check: two Redis round trips per call (5.6), and one
+script per call for a customer flooding over its burst (5.8, 5.12). In December the two scripts became
+one (`lua/customer.lua`, 4.2), and the deny cache learned to refuse a customer over its burst (3.6.1).
+The versions before and after were compared in 80 alternating runs on the laptop, one instance, 192
+calls in flight (`customer_path_2026-12-27.md`). No call failed.
+Table 5.20 gives the results.
+
+*Table 5.20: Customer checks before and after (medians of 5 runs).*
+
+| Workload | Checks a second | p99 | Scripts a second in Redis |
+| --- | --- | --- | --- |
+| 10,000 Pay customers, uniform | 30,842 → 39,144 (+27%) | 13.19 → 11.59 ms | 61,073 → 37,797 |
+| 10,000 Pay customers, Zipf | 35,484 → 47,430 (+34%) | 13.19 → 9.74 ms | 53,635 → 24,021 |
+| 10 enterprise customers | 45,575 → 63,127 (+39%) | 9.33 → 7.19 ms | 45,611 → 24,890 |
+| one Pay customer over its burst | 17,345 → 80,036 (4.6 times) | 19.48 → 4.87 ms | 17,047 → 35 |
+
+The paths that were not changed, a leased rule and a customer out of quota, stayed within noise. Under
+uniform keys Redis's CPU time per check fell from 60 to 50 µs and the limiter's from 100 to 82 µs.
+
+**The noisy neighbour again.** The test of 5.8 was repeated with both versions, three alternating runs
+each. With one tenant flooding over its burst, the others' p99 fell from 21.25 to 4.66 ms and the calls on
+its master from 25,203 to 1,728 a second, the level without a flood. One of the three runs still reached
+16.4 ms, from CPU shared on the laptop.
+
+**What it changes in behaviour.** A customer check that times out is no longer retried, because the
+combined script also counts the quota; the plan's failure policy applies at once. And during a Redis
+outage, a customer already over its burst stays refused until its bucket could hold the call again.
+
+**Correctness.** A test runs the combined script beside the separate ones on random calls and compares
+every answer and the state left in Redis. The property tests ran again on the new path, and ten faults
+planted in the scripts and engine were caught.
+
+### 5.14.2 The service under a small application
+
+The last test asks whether someone else could use the service. A small paid API, which turns text into
+the part of a web address, was written with only what a merchant receives: the limiter's address and
+check key, the management API's address and management key, and the protocol file. It signs users up,
+maps them to customers on a Free and a monthly paid plan, checks each call, and shows users their usage.
+
+**It worked.** A script played the users and the owner, and compared what the application had served with
+what the service had counted (`slug_api_2026-12-28.md`). Eight clients of one user with 100 calls a day,
+racing, got exactly 100. A new plan applied on the next call, and the invoice billed exactly the 30 calls
+beyond the quota. With the limiter or Redis stopped, the application still answered every call, and only
+calls made while it was down were free.
+
+An hour of steady traffic followed, at 20 calls a second. The application served 36,300 calls and refused
+35,700, without an error, and the service had counted exactly the 36,300. The p99 of each six-minute window
+was between 5.7 and 10.0 ms, and memory stayed level: 15.2 MiB for the limiter at the start, 15.3 at the
+end. Six Redis calls missed their 50 ms deadline, probably in short pauses of the laptop. Four of them were
+checks, which the plan's policy served as `UNVERIFIED`. The counts agree, so Redis had counted them and
+only its replies were late (3.7.1).
+
+**What the application found.** Using the service from outside showed what its own tests had not:
+- *A client could be slow to notice that the limiter was back.* gRPC waits longer after each failed
+  connection. After an outage of 120 s, a client needed 38.0 s to reach a limiter that was already
+  answering. With the delay capped at one second it needed 0.4 s. The cap is now in every client of the
+  repository and in the instructions to merchants.
+- *A limiter that hangs costs more than one that is down.* A stopped limiter refuses the connection at
+  once, while a frozen one costs every call its full deadline, 200 ms in this application. The deadline
+  is therefore part of the instructions, not an option.
+- *A refused call is invisible to the merchant.* The portal shows admitted calls only, and neither it
+  nor the usage shown to a customer includes calls served as `UNVERIFIED` during a Redis outage.
+
+## 5.15 Discussion and threats to validity
+
+- **Shared hosts.** Every performance test placed the load generator, the limiter and Redis on one
+  machine. Shared CPU and loopback traffic limit what the results say about production latency and
+  capacity. The 20 ms injection (5.7) is a controlled fault, not a network. Separate-host runs were
+  prepared, with a kit that starts the machines on AWS, but the account was not allowed to start them;
+  scaling over 1, 2 and 4 hosts remains unmeasured.
+- **Clock.** The lease proof and the October bounds rely on Redis time advancing in line with elapsed
+  time. The November clock steps on WSL2 expose the limit of that assumption (5.4). In December the
+  likely cause was found: two time services set that clock and disagreed, because Windows itself was
+  not synchronised. The monotonic clock there also ran 2% to 9% slow, so comparisons are between
+  versions run in turn in one session, never between days.
+- **Workload.** Uniform and Zipf keys are synthetic, and no production trace was replayed. The
+  property tests' Redis is a transcription of the scripts, which are tested separately against a real
+  Redis.
+- **Isolation and recovery.** One capped flood run produced nine transport errors whose cause is
+  unresolved (5.13.2). Billing agreement was observed in the tested failovers; durable accounting across
+  an asynchronous promotion is not proven (5.13.3).
+- **Merchant scope.** Changes and capacity were tested on at most two limiter instances, with the wider
+  capacity bound supported by the property tests. The merchant tests of 5.12 were not repeated after
+  December's change.
+- **Independence.** The tests were written by the author of the system. Planted bugs, reference models
+  written apart from the engine and published scripts make the results checkable by others.

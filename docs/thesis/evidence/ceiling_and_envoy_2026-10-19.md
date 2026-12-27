@@ -4,7 +4,7 @@ Two questions, measured in one session on one laptop with one load generator:
 
 1. Can this laptop rate limit 200,000 requests per second?
 2. How does the limiter compare with an established open-source service of the same kind,
-   `envoyproxy/ratelimit` [5], on the same machine and the same load?
+   `envoyproxy/ratelimit` [8], on the same machine and the same load?
 
 Section C then compares the design with other systems built on the same idea, from their own
 documentation and source.
@@ -44,7 +44,7 @@ Answer:
 
 ## B. Next to envoyproxy/ratelimit, same laptop and load
 
-Envoy's ratelimit service [5] is a gRPC service in front of Redis: every request updates a Redis
+Envoy's ratelimit service [8] is a gRPC service in front of Redis: every request updates a Redis
 counter (a fixed window per second, minute, hour or day), with an optional local cache of keys
 already over their limit. It is the closest open-source counterpart to this limiter's exact path.
 Both services ran natively in WSL, both reached Redis through Docker's published ports, and both were
@@ -92,11 +92,11 @@ From each project's documentation or source, read on 2026-10-19 (references in
 
 | System | Where a check is decided | Shared state | How it avoids the store on the hot path | Accuracy across instances | Quota and billing |
 | --- | --- | --- | --- | --- | --- |
-| Envoy ratelimit [5] | the service, per request | Redis counter per request, pool of 10 connections by default | cache of over-limit keys (off by default), write batching (`REDIS_PIPELINE_WINDOW`, off by default) | exact per counter, fixed windows | day and month windows; no overage or retry deduplication |
-| Gubernator [20] | the key's owner peer (consistent hashing); with `GLOBAL`, any peer | memory of the peers, no Redis | batching to owners (500 µs window); `GLOBAL` answers locally and sends hits to the owner asynchronously | exact with an owner; `GLOBAL` "allows for greater scale but at the cost of consistency", no bound stated | Gregorian (calendar) durations |
-| Bucket4j [21] | the application (a Java library) | Redis, JCache or a database | `batching`; `delaying` serves locally until `maxUnsynchronizedTokens` or a timeout; `predicting` adds a forecast of the cluster rate | delaying can over-consume (its docs say so), by at most each node's unsynchronized tokens | none (a library) |
-| Kong rate limiting [3] | the gateway node | memory, datastore or Redis | `sync_rate` above 0: local counters synced periodically | exact only with `sync_rate` 0 | per consumer limits |
-| Doorman [9] | the client | Doorman server | client-side capacity leases | cooperative: clients are trusted | none |
+| Envoy ratelimit [8] | the service, per request | Redis counter per request, pool of 10 connections by default | cache of over-limit keys (off by default), write batching (`REDIS_PIPELINE_WINDOW`, off by default) | exact per counter, fixed windows | day and month windows; no overage or retry deduplication |
+| Gubernator [17] | the key's owner peer (consistent hashing); with `GLOBAL`, any peer | memory of the peers, no Redis | batching to owners (500 µs window); `GLOBAL` answers locally and sends hits to the owner asynchronously | exact with an owner; `GLOBAL` "allows for greater scale but at the cost of consistency", no bound stated | Gregorian (calendar) durations |
+| Bucket4j [5] | the application (a Java library) | Redis, JCache or a database | `batching`; `delaying` serves locally until `maxUnsynchronizedTokens` or a timeout; `predicting` adds a forecast of the cluster rate | delaying can over-consume (its docs say so), by at most each node's unsynchronized tokens | none (a library) |
+| Kong rate limiting [20] | the gateway node | memory, datastore or Redis | `sync_rate` above 0: local counters synced periodically | exact only with `sync_rate` 0 | per consumer limits |
+| Doorman [30] | the client | Doorman server | client-side capacity leases | cooperative: clients are trusted | none |
 | This limiter | the limiter instance | Redis Cluster | server-side leases (one CAS per hit), deny cache, plan cache | burst: at most N × C over any window, proved and measured; quota exact, or limit + N × C for leased large plans | overage policies, request IDs counted once, usage events |
 
 Does the project go the right way? Mostly yes, with one weak spot:

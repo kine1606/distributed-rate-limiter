@@ -1,0 +1,26 @@
+@startuml
+!include style.iuml
+participant "API\ngateway" as gw
+participant "gRPC\nservice" as svc
+participant "Composite\nCore" as core
+participant "Plan and\ndeny caches" as cache
+database "Redis master\nof the customer" as redis
+gw -> svc : Check(key, rule,\ncost, request_id)
+svc -> svc : resolve x-api-key,\nvalidate, admit
+svc -> core : Check(merchant|key)
+core -> cache : plan? denied?
+opt no copy of the plan under 5 s old
+  cache -> redis : HGETALL {...}:plan
+  redis --> cache : fields
+end
+cache --> core : plan, denial if any
+alt suspended, or the denial still holds
+  core --> svc : denied, retry time
+else
+  core -> redis : EVALSHA customer.lua: burst, then quota
+  redis --> core : allowed or denied, used, remaining
+  core -> cache : if denied: remember
+  core --> svc : the result
+end
+svc --> gw : allowed, reason,\nremaining, retry time
+@enduml

@@ -480,7 +480,9 @@ TSan, the 39 of the control plane pass, and the property tests pass at 2,000 see
     4 API tests, each shown to fail with its bug planted.
   - *Not done:* a failed-key limit on the limiter's gRPC side (a wrong key costs a hash and no Redis
     call, measured in P4); an operator's view of a merchant's log (it reads the stream).
-- [ ] The AWS run, if the budget is agreed. *Not done: it needs an AWS account and an agreed budget.*
+- [ ] The AWS run, if the budget is agreed. *Not done:* the account works, but a policy of the AWS Organization
+      above it denies EC2 in every region tried (checked again 2026-12-28). It also needs an agreed budget, about
+      2 USD a session.
 
 ### Optional Week P6 (Nov 30 to Dec 6): buffer
 
@@ -488,6 +490,8 @@ TSan, the 39 of the control plane pass, and the property tests pass at 2,000 see
   - *Fixes:* made in P4 and P5 (the capacity flood, the wholly reserved capacity, a burst too small to
     split, a billing month moving back), and the Phase 1 security review
     (`docs/security_review_phase1_2026-10-31.md`).
+  - *Slides v3 (2026-12-28):* the official title, December's results, and 16 slides plus 5 for questions, because
+    the university allows the student 15 minutes.
   - *Slides v2 (2026-10-31):* the deck "Thesis Defense: Quota and Rate Limiting", 21 slides with speaker
     notes: 6 new (merchants, what a merchant can do, billing, capacity, G10 to G14, demo 2), 4 updated.
   - *Defense sheet v2:* `docs/thesis/defense_numbers.md`, with merchants, P5 and the security review.

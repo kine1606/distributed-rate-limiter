@@ -15,7 +15,8 @@ describes. Open a page in a browser; nothing needs installing.
 
 Changed since that commit: a customer's burst and quota are now one script call (`lua/customer.lua`) unless a
 merchant's capacity or a leased quota comes in, and a customer over its burst is refused locally. The two
-check diagrams still show separate burst and quota calls.
+check diagrams still show separate burst and quota calls. The thesis has them as they are now:
+[the sequence](../thesis/figures/uml/sequence_check.png) and [the decision](../thesis/figures/uml/activity_check.png).
 
 ## Activity diagrams
 

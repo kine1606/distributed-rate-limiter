@@ -1,0 +1,13 @@
+@startuml
+!include style.iuml
+skinparam ranksep 90
+left to right direction
+state "Closed" as c : calls go out
+state "Open" as o : calls fail at once
+state "Half-open" as h : one probe is out
+[*] -> c
+c --> o : 20 failures\nin a row
+o --> h : after 500 ms,\nthe next call
+h --> c : the probe succeeds
+h --> o : the probe\nfails
+@enduml

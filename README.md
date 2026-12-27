@@ -16,9 +16,9 @@ for the schedule.
   - *Capacity:* a merchant's backend capacity with a reserve for paying customers.
   - *Management:* an API with a web portal (`control/`, see [control/README.md](control/README.md)).
 
-The thesis is assembled in `docs/thesis/thesis.pdf` (85 pages; built by `docs/thesis/build.sh`).
+The thesis is assembled in `docs/thesis/thesis.pdf` (107 pages; built by `docs/thesis/build.sh`).
 - *Demos:* `scripts/live_demo.sh` plays a 90-second live demo, and `scripts/demo_v2.py` the merchant one.
-- *Still to come:* the faculty template, the advisor's review, and an optional run on separate machines.
+- *Still to come:* the advisor's review, and an optional run on separate machines.
 - *Redis:* the limiter runs on a 3-master Redis Cluster through redis-plus-plus (`docs/DESIGN.md`
   section 3).
 
@@ -69,7 +69,7 @@ docker/                 Redis Cluster + limiter instances              docker/RE
 control/                Management API, billing, payments, portal      control/README.md
 aws/                    Benchmark on separate machines, on demand      aws/README.md
 scripts/                Setup, build, test, demos (demo_v2.py: merchants)
-examples/               Python gateway (API keys); Spring Boot notes   examples/gateway-springboot/README.md
+examples/               A small paid API on the limiter; Python gateway examples/slug-api/README.md
 docs/                   ROADMAP, CUSTOMER_PLANS, DESIGN, EVALUATION, THESIS_PLAN, thesis/OUTLINE
 results/                Raw benchmark output (git-ignored)             results/README.md
 ```
@@ -114,6 +114,9 @@ End-to-end demo (curl -> Python gateway on :8080 -> limiter -> dev Redis Cluster
 ```bash
 scripts/demo.sh
 ```
+
+The whole product in Docker, with a small paid API that uses it as a customer would ([its guide](examples/slug-api/README.md)):
+`examples/slug-api/start.sh`, then `examples/slug-api/check.py`.
 
 Gateway alone: `python3 examples/gateway-python/gateway.py`, then
 `curl -H 'X-Api-Key: demo-alice' localhost:8080/api/hello` (rule `demo`: 5 burst, 1/s; 429 after that).

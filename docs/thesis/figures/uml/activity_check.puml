@@ -1,0 +1,35 @@
+@startuml
+!include style.iuml
+start
+if (suspended, or\ndenied here\nrecently?) then (yes)
+  :deny with no
+  call to Redis;
+  stop
+elseif (burst\nbucket\nshort?) then (yes)
+  :deny:
+  RATE_
+  LIMITED;
+  stop
+elseif (request\nid seen?) then (yes)
+  :repeat the
+  stored
+  answer;
+  stop
+elseif (within\nthe limit?) then (yes)
+  :count it,
+  allow: OK;
+  stop
+elseif (within\ngrace?) then (yes)
+  :count it,
+  allow: OK;
+  stop
+elseif (within\nthe cap?) then (yes)
+  :count it as
+  overage, allow:
+  OVERAGE;
+  stop
+endif
+:give the burst tokens back, remember the denial;
+:deny: QUOTA_EXHAUSTED until the reset;
+stop
+@enduml

@@ -26,7 +26,7 @@ Dịch vụ dùng Lua để kiểm tra và cập nhật hạn mức cùng lúc t
 | Thông lượng và độ trễ | Trên máy ảo Ubuntu, kiểm tra đầy đủ gói Pay đạt 5.000 lượt/giây, p50 0,332 ms và p99 0,490 ms. Mốc 1.000.000 lượt kiểm tra/giây của cả cụm là số ngoại suy. | Tách bộ phát tải, dịch vụ giới hạn và Redis để đo khi mở rộng và kiểm chứng cận vượt mức của lease. [Kết quả P0](thesis/evidence/stable_linux_2026-11-24.md#p0-open-loop-baseline) · [Mô hình công suất](DESIGN.md#9-capacity-math-for-1m-checkss-week-2-estimate-week-8-final) |
 | Cách ly dưới tải và lỗi gRPC | Trong năm cặp thử trên một máy ảo Ubuntu, trần tốc độ làm giảm p99 của tenant B 56,1%. Chín lỗi `UNAVAILABLE` tập trung trong một lần chạy có trần, trên tổng 250.000 lượt của B. Trên một máy ảo Ubuntu khác, B hoàn thành 750.000 lượt qua 15 lần chạy có trần, với 0 lỗi gRPC. | Tiếp tục bật ghi lỗi gRPC và thu nhật ký của dịch vụ giới hạn, Redis để truy nguyên nếu lỗi tái diễn. [Phép thử có trần và lần chạy chẩn đoán](thesis/evidence/stable_linux_2026-11-24.md#paired-tenant-flood) |
 | Sự cố Redis và hóa đơn | Ngày 24/11, quyết định của cổng API, bộ đếm, nhật ký sử dụng và bản xem trước hóa đơn khớp cho cả 40 khách hàng trong ba lần thử, gồm hai lần chuyển nút chính. Trong hai lần có sự cố, 1.193 yêu cầu hết số lần thử lại. | Lặp lại phép thử khi có độ trễ sao chép đo được để kiểm tra khả năng mất cập nhật đã được xác nhận. [Kết quả đối soát](thesis/evidence/billing_failover_2026-11-24.md#results) · [Giới hạn đã biết](thesis/ch6_conclusion.md#62-limitations) |
-| Hồ sơ khóa luận | Đã có bản thảo sáu chương, kịch bản demo và bộ câu hỏi bảo vệ. | Áp dụng mẫu của khoa, cập nhật theo góp ý của giảng viên hướng dẫn và diễn tập bảo vệ. [Bản thảo](thesis/thesis.docx) · [Kế hoạch hoàn thiện](ROADMAP.md#week-9-dec-7-to-15-review-and-delivery) |
+| Hồ sơ khóa luận | Đã có bản hoàn chỉnh theo mẫu của trường (28/12/2026), kịch bản demo, slide và bộ câu hỏi bảo vệ. | Gửi giảng viên hướng dẫn, sửa theo góp ý, nộp trước ngày 05/01/2027 và diễn tập bảo vệ. [Bản PDF](thesis/thesis.pdf) · [Kế hoạch hoàn thiện](ROADMAP.md#week-9-dec-7-to-15-review-and-delivery) |
 
 ## Số liệu đánh giá hiệu năng
 
@@ -64,4 +64,4 @@ CPU và bộ nhớ ở trên đến từ hai phép thử riêng. Bảng P0 trên
 
 **Theo dõi lỗi gián đoạn và đối soát hóa đơn.** Dùng chế độ `capped-trace` để lưu thời điểm và chi tiết lỗi gRPC, nhật ký dịch vụ và trạng thái Redis trong lần kiểm chứng tiếp theo. Khi thử chuyển nút chính có độ trễ sao chép, dùng mã yêu cầu để đối chiếu quyết định và nhật ký sử dụng, sau đó so với bộ đếm và hóa đơn. [Các phép kiểm chứng còn lại](EVALUATION.md#pending-validation)
 
-Hoàn thiện bản thảo theo mẫu khoa, cập nhật theo góp ý của giảng viên hướng dẫn và diễn tập bảo vệ. [Bộ câu hỏi diễn tập](thesis/mock_defense.md)
+Gửi bản thảo cho giảng viên hướng dẫn, sửa theo góp ý, nộp trước ngày 05/01/2027 và diễn tập bảo vệ. [Bộ câu hỏi diễn tập](thesis/mock_defense.md)

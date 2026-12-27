@@ -1,0 +1,15 @@
+@startuml
+!include style.iuml
+actor Merchant as m
+participant "Management\nAPI" as api
+database "Redis Cluster" as r
+participant "Every limiter\ninstance" as l
+m -> api : PUT customer's plan: pay
+api -> api : the merchant from the\nmanagement key's hash
+api -> r : one Lua script: replace the\nplan hash, keep the top-up
+api -> r : PUBLISH plan-changes
+api --> m : 200, the new terms
+r -> l : the customer's name
+l -> l : drop its cached\nplan and denial
+note over r, l : the next check reads the new plan; ""used"" is kept
+@enduml

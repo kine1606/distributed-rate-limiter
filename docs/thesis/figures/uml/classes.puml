@@ -1,0 +1,64 @@
+@startuml
+!include style.iuml
+hide empty members
+hide circle
+skinparam classAttributeIconSize 0
+skinparam nodesep 20
+class RateLimiterService {
+  +Check(context, request, response)
+  +CheckBatch(context, request, response)
+}
+interface RateLimiterCore <<interface>> {
+  +Check(request, callback)
+}
+class CompositeCore
+class LeasedCore {
+  +CheckLease(rule, request, callback)
+  +ReturnLeases(wait)
+}
+class StrictCore
+class DenyCache {
+  +Lookup(customer, ...)
+  +Deny(customer, until)
+}
+class PlanStore {
+  +Get(customer, callback)
+  +Invalidate(customer)
+}
+class LeaseTable {
+  +FindOrCreate(rule, key)
+}
+class Lease {
+  tokens, chunk
+  refill_in_flight
+}
+interface RedisBackend <<interface>> {
+  +Eval(rule, key, cost, id, callback)
+  +EvalCustomer(burst, quota, key, ...)
+  +Return(rule, key, tokens, callback)
+  +HGetAll(key, callback)
+}
+class ResilientBackend
+class "CircuitBreaker, 64" as CircuitBreaker
+class ShardedBackend
+class RedisPPBackend
+RateLimiterService o--> RateLimiterCore
+RateLimiterCore <|.. CompositeCore
+RateLimiterCore <|.. LeasedCore
+RateLimiterCore <|.. StrictCore
+CompositeCore o--> DenyCache
+CompositeCore o--> PlanStore
+CompositeCore o--> LeasedCore
+LeasedCore -[hidden]> PlanStore
+PlanStore -[hidden]> DenyCache
+LeasedCore *--> StrictCore
+LeasedCore *--> LeaseTable
+LeaseTable *-> "*" Lease
+PlanStore --> RedisBackend
+LeasedCore ----> RedisBackend
+StrictCore --> RedisBackend
+RedisBackend <|.. ResilientBackend
+RedisBackend <|.. ShardedBackend
+RedisBackend <|.. RedisPPBackend
+CircuitBreaker <-* ResilientBackend
+@enduml

@@ -1,0 +1,65 @@
+@startuml
+!include style.iuml
+hide methods
+hide circle
+skinparam nodesep 42
+skinparam ranksep 40
+class "Merchant" as merchant {
+  ""{rl:merchants}:list"", "":keys"", "":admin""
+  --
+  id, created at
+  SHA-256 of each check and management key
+  capacity: rate, burst, reserve; check rate
+}
+class "Plan of the catalogue" as catalog {
+  ""{rl:m:<merchant>}:catalog""
+  --
+  name, daily, burst, refill, period
+  overage, extra, failure
+  fee, overage_price, topup_price
+}
+class "Customer's plan" as plan {
+  ""{<customer>}:plan""
+  --
+  the fields of its plan, copied
+  boost, boost_until
+  topup, topup_period, anchor
+}
+class "Quota counter" as quota {
+  ""{<customer>}:daily_quota:q""
+  --
+  day or month, used, overage_used, alerts
+  bm, bu, bo: the month being billed
+  closed:m<month>: a month to invoice
+}
+class "Burst bucket" as burst {
+  ""{<customer>}:burst:tb""
+  --
+  tokens, last_refill_ms
+}
+class "Stored answer" as answer {
+  ""{<customer>}:daily_quota:req:<id>""
+  --
+  allowed, used, remaining, overage
+}
+class "Purchase" as purchase {
+  ""{rl:m:<merchant>}:purchases""
+  --
+  customer, units, price, at_ms
+}
+class "Invoice" as invoice {
+  ""{rl:m:<merchant>}:invoices""
+  --
+  id: month and customer
+  lines, total, status, payment
+}
+merchant "1" -left- "*" catalog
+catalog <.. plan : copied from
+merchant "1" -- "*" plan
+merchant "1" -[hidden]- invoice
+plan "1" -right- "*" invoice
+plan "1" -- "0..1" quota
+plan "1" -- "0..1" burst
+quota "1" -- "*" answer
+invoice "*" -- "*" purchase
+@enduml
