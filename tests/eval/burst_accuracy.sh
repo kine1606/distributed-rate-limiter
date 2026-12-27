@@ -7,10 +7,12 @@
 #               load: the worst case the proof allows
 #   steady      10 s of load from a full bucket and empty leases
 # Each run's over-admission is measured on the allowed answers (receive times at the client), and the
-# same demand (send times) is replayed through tests/eval/bound_model.py for the prediction.
+# same demand (send times) is replayed through tests/eval/bound_model.py for the prediction. The "clock:" line
+# under a run is Redis's clock during it (tests/eval/clock_watch.py): a step of more than a few ms refills the
+# bucket early, and such a run counts neither for nor against the bound.
 # FLUSHALL on the THROWAWAY dev cluster before every run.
 #   tests/eval/burst_accuracy.sh     env: RUNS=5  REDIS_PORT=7001
-# Output: results/<date>_burst_accuracy/summary.txt, one JSON line per run.
+# Output: results/<date>_burst_accuracy/summary.txt, one JSON line per run and its clock.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 runs=${RUNS:-5} port=${REDIS_PORT:-7001}
@@ -42,28 +44,15 @@ for r in $(seq "$runs"); do
       done
       for i in 1 2 3 4; do wait_port $((base + i)); done
       events="$out/${scenario}_${pct}_r$r.json"
-      if [ "$scenario" = idle_burst ]; then args=(1 12 3 500); else args=(0 0 10 500); fi
+      if [ "$scenario" = idle_burst ]; then args=(1 12 3 500) watch=18; else args=(0 0 10 500) watch=13; fi
+      python3 tests/eval/clock_watch.py "$watch" "127.0.0.1:$port" >"${events%.json}.clock.jsonl" &
+      clock=$!
       python3 tests/eval/burst_client.py "$(IFS=,; echo "${targets[*]}")" bound_test bound:hot "${args[@]}" "$events"
+      wait "$clock"
       kill "${pids[@]}"
       wait "${pids[@]}" 2>/dev/null || true
-      python3 - "$events" "$pct" "$scenario" "$r" <<'EOF' | tee -a "$sum"
-import json, sys
-sys.path.insert(0, "tests/eval")
-from bound_model import exact, over_admission, simulate
-events, pct, scenario, run = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
-n, limit, rate = 4, 1000, 100
-cap = limit * pct // 100
-d = json.load(open(events))
-arrivals = sorted((c[1], c[0]) for c in d["calls"])
-allowed = [c[2] for c in d["calls"] if c[3]]
-predicted = {f"{rtt * 1000:g}ms": simulate(arrivals, n, limit, rate, cap, rtt) for rtt in (0.0005, 0.001, 0.002)}
-print(json.dumps({
-    "pct": pct, "chunk": cap, "scenario": scenario, "run": run, "calls": len(d["calls"]), "errors": d["errors"],
-    "send_lag_p99_ms": round(d["send_lag_p99_s"] * 1000, 2), "allowed": len(allowed),
-    "measured_over": round(over_admission(allowed, limit, rate), 1),
-    "predicted_over": {k: round(over_admission([t for t, _ in v], limit, rate), 1) for k, v in predicted.items()},
-    "predicted_allowed": len(predicted["1ms"]), "exact_allowed": len(exact(arrivals, limit, rate)), "worst": n * cap}))
-EOF
+      python3 tests/eval/bound_report.py "$events" "$pct" "$scenario" "$r" | tee -a "$sum"
+      sed 's/^/    clock: /' "${events%.json}.clock.jsonl" | tee -a "$sum"
     done
   done
 done

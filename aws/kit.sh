@@ -5,6 +5,7 @@
 #   aws/kit.sh up                     create the machines (one CloudFormation stack), then `setup`
 #   aws/kit.sh setup                  install and build on them; safe to run again after a failure
 #   aws/kit.sh run                    the benchmark with 1, 2 and 4 limiters; results in results/<date>_aws/
+#   aws/kit.sh bound                  the lease bound with every limiter on its own machine; results/<date>_aws_bound/
 #   aws/kit.sh status                 what is up, and about what it has cost
 #   aws/kit.sh ssh <name>             a shell on rl-loadgen-1, rl-limiter-2, rl-redis-1, ...
 #   aws/kit.sh down                   delete everything it made; always safe: run it when you are done
@@ -198,37 +199,57 @@ cmd_setup() {
   say "ready: aws/kit.sh run"
 }
 
-# One cell of the benchmark: a fresh cluster, N limiters, every load generator on every limiter at once.
-cell() {
-  local r=$1 n=$2 rule=$3 file keys prefix i g
-  local -a targets=() pids=()
-  file=$OUT/r${r}_n${n}_${rule}.jsonl
-  case $rule in customer) keys=10000 prefix=cust:pay: ;; *) keys=1000000 prefix=cust: ;; esac
+# The machines by role, for the benchmarks.
+load_machines() {
+  [ -s "$HOSTS" ] || die "no machines: aws/kit.sh up"
+  local n
+  mapfile -t REDIS < <(names redis-)
+  mapfile -t LIMITERS < <(names limiter-)
+  mapfile -t LOADGENS < <(names loadgen-)
+  LEAD=${LOADGENS[0]}
+  REDIS_IPS=()
+  for n in "${REDIS[@]}"; do REDIS_IPS+=("$(private "$n")"); done
+}
+
+# fresh <n> <rules file>: an empty cluster and N limiters just started; their addresses in TARGETS.
+fresh() {
+  local n=$1 rules=$2 i
+  TARGETS=()
   # FLUSHALL on every master, refused on one that saves its data (see .agents/PROJECT_GUIDE.md).
   on "$LEAD" "for m in ${REDIS_IPS[*]}; do
       [ -z \"\$(redis-cli -h \$m config get save | sed -n 2p)\" ] || { echo \"\$m saves its data: not flushed\" >&2; exit 3; }
       redis-cli -h \$m flushall >/dev/null; done
     REDIS_HOST=${REDIS_IPS[0]} REDIS_PORT=6379 rl/tools/seed_plans.sh 10000 >/dev/null" || die "resetting Redis failed"
   for ((i = 0; i < n; i++)); do
-    targets+=("$(private "${LIMITERS[i]}")")
+    TARGETS+=("$(private "${LIMITERS[i]}")")
     # pkill matches the command line the server starts with, not this shell's, which contains the name too
     on "${LIMITERS[i]}" "cd rl && { pkill -f '^build/release/rate_limiter_server' || true; } && sleep 0.5 &&
-      (RL_METRICS_ADDR=off nohup build/release/rate_limiter_server 0.0.0.0:50051 config/rules.yaml \
+      (RL_METRICS_ADDR=off nohup build/release/rate_limiter_server 0.0.0.0:50051 $rules \
        ${REDIS_IPS[0]}:6379 lua leased > limiter.log 2>&1 &)"
   done
-  for i in "${targets[@]}"; do
+  for i in "${TARGETS[@]}"; do
     on "$LEAD" "timeout 30 bash -c 'until (exec 3<>/dev/tcp/$i/50051) 2>/dev/null; do sleep 0.2; done'" ||
       die "the limiter on $i did not start (aws/kit.sh ssh to it: ~/rl/limiter.log)"
   done
+}
+stop_limiters() { local n; for n in "${LIMITERS[@]}"; do on "$n" "pkill -f '^build/release/rate_limiter_server' || true"; done; }
+
+# One cell of the benchmark: a fresh cluster, N limiters, every load generator on every limiter at once.
+cell() {
+  local r=$1 n=$2 rule=$3 file keys prefix i g
+  local -a pids=()
+  file=$OUT/r${r}_n${n}_${rule}.jsonl
+  case $rule in customer) keys=10000 prefix=cust:pay: ;; *) keys=1000000 prefix=cust: ;; esac
+  fresh "$n" config/rules.yaml
   : > "$file"
   for g in "${LOADGENS[@]}"; do
-    for i in "${targets[@]}"; do
+    for i in "${TARGETS[@]}"; do
       on "$g" "rl/build/release/bench/loadgen $i:50051 $rule $SECONDS_RUN 4 32 $keys 5 1 0 $prefix zipf" >> "$file" &
       pids+=($!)
     done
   done
   for i in "${pids[@]}"; do wait "$i" || true; done
-  for ((i = 0; i < n; i++)); do on "${LIMITERS[i]}" "pkill -f '^build/release/rate_limiter_server' || true"; done
+  stop_limiters
   python3 - "$file" "$r" "$n" "$rule" <<'EOF'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.startswith("{")]
@@ -239,21 +260,15 @@ EOF
 }
 
 cmd_run() {
-  [ -s "$HOSTS" ] || die "no machines: aws/kit.sh up"
   local r n rule
-  local -a counts=() redis
-  mapfile -t redis < <(names redis-)
-  mapfile -t LIMITERS < <(names limiter-)
-  mapfile -t LOADGENS < <(names loadgen-)
-  LEAD=${LOADGENS[0]}
-  REDIS_IPS=()
-  for n in "${redis[@]}"; do REDIS_IPS+=("$(private "$n")"); done
+  local -a counts=()
+  load_machines
   for n in 1 2 4; do [ "$n" -le "${#LIMITERS[@]}" ] && counts+=("$n"); done
   OUT=results/$(date +%F)_aws${KIT_HOSTS:+_local}  # a test on other machines is never taken for the AWS run
   mkdir -p "$OUT"
   {
     echo "# aws/kit.sh run, $(date -u +%FT%TZ), repo $(git describe --always --dirty), RUNS=$RUNS SECONDS_RUN=$SECONDS_RUN"
-    echo "# ${#redis[@]} Redis masters, ${#LIMITERS[@]} limiters, ${#LOADGENS[@]} load generators (4 x 32 in flight per limiter each)"
+    echo "# ${#REDIS[@]} Redis masters, ${#LIMITERS[@]} limiters, ${#LOADGENS[@]} load generators (4 x 32 in flight per limiter each)"
     if [ -z "${KIT_HOSTS:-}" ] && command -v aws >/dev/null; then
       aws ec2 describe-instances --filters "Name=tag:aws:cloudformation:stack-name,Values=$STACK" \
         "Name=instance-state-name,Values=running" --output text \
@@ -286,6 +301,37 @@ for (rule, n), runs in sorted(cells.items()):
 print("\n".join(lines))
 EOF
   say "results in $OUT (summary.md, meta.txt, one file a cell); when done: aws/kit.sh down"
+}
+
+# Evaluation test 4 (tests/eval/burst_accuracy.sh) with the client, every limiter and every Redis master on its own
+# machine, and the Redis clocks watched during each run: a run whose clock stepped says nothing about the bound.
+cmd_bound() {
+  local r pct scenario args watch name n
+  load_machines
+  OUT=results/$(date +%F)_aws_bound${KIT_HOSTS:+_local}
+  mkdir -p "$OUT"
+  echo "# aws/kit.sh bound, $(date -u +%FT%TZ), repo $(git describe --always --dirty), ${#LIMITERS[@]} limiters, limit 1000, refill 100/s" > "$OUT/summary.txt"
+  say "the lease bound: ${#LIMITERS[@]} limiters x caps of 1, 5 and 10% x 2 demands x $RUNS runs, about $((RUNS * 5 / 2 + 1)) minutes"
+  for r in $(seq "$RUNS"); do
+    for pct in 1 5 10; do
+      for n in "${LIMITERS[@]}"; do
+        on "$n" "cd rl && { cat config/rules.yaml; printf '\n  bound_test:\n    algorithm: token_bucket\n    limit: 1000\n    refill_per_sec: 100\n    strict: false\n    failure_policy: fail_closed\n    lease_chunk_pct: $pct\n'; } > bound.yaml"
+      done
+      for scenario in idle_burst steady; do
+        if [ "$scenario" = idle_burst ]; then args="1 12 3 500" watch=18; else args="0 0 10 500" watch=13; fi  # to the end of the load
+        name=${scenario}_${pct}_r$r
+        fresh "${#LIMITERS[@]}" bound.yaml
+        on "$LEAD" "cd rl && rm -f events.json clock.jsonl && { timeout 60 python3 tests/eval/clock_watch.py $watch ${REDIS_IPS[*]/%/:6379} > clock.jsonl & } &&
+          python3 tests/eval/burst_client.py $(IFS=,; echo "${TARGETS[*]/%/:50051}") bound_test bound:hot $args events.json; wait"
+        fetch "$LEAD" rl/events.json "$OUT/$name.json"
+        fetch "$LEAD" rl/clock.jsonl "$OUT/$name.clock.jsonl"
+        python3 tests/eval/bound_report.py "$OUT/$name.json" "$pct" "$scenario" "$r" | tee -a "$OUT/summary.txt"
+        sed 's/^/    clock: /' "$OUT/$name.clock.jsonl"
+      done
+    done
+  done
+  stop_limiters
+  say "results in $OUT (summary.txt, the calls and the Redis clocks of each run); when done: aws/kit.sh down"
 }
 
 cmd_status() {
@@ -327,8 +373,9 @@ case ${1:-} in
   up) cmd_up ;;
   setup) cmd_setup ;;
   run) cmd_run ;;
+  bound) cmd_bound ;;
   status) cmd_status ;;
   ssh) [ -n "${2:-}" ] || die "usage: aws/kit.sh ssh <name>"; cmd_ssh "$2" ;;
   down) cmd_down ;;
-  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,15p' "$0" >&2; exit 2 ;;
 esac

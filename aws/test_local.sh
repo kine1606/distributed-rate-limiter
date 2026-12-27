@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests aws/kit.sh setup and run without AWS: six Ubuntu 24.04 containers with SSH stand in for the
+# Tests aws/kit.sh setup, run and bound without AWS: six Ubuntu 24.04 containers with SSH stand in for the
 # machines (3 Redis, 2 limiters, 1 load generator), on ports 2201 to 2206 of 127.0.0.1. About 20 minutes,
 # most of it the one build. Removes the containers at the end.
 #   aws/test_local.sh     env: KEEP=1 keeps the containers (then: KIT_HOSTS=~/.rl-thesis-bench/local/hosts
@@ -40,4 +40,6 @@ done
 
 export KIT_HOSTS=$T/hosts KIT_KEY=$T/key
 aws/kit.sh setup
-RUNS=${RUNS:-1} SECONDS_RUN=${SECONDS_RUN:-5} aws/kit.sh run
+export RUNS=${RUNS:-1} SECONDS_RUN=${SECONDS_RUN:-5}
+aws/kit.sh run
+aws/kit.sh bound

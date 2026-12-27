@@ -3,7 +3,7 @@
 The thesis measured everything on one laptop, so scaling across instances is an estimate (Chapter 5.11,
 6.2). This kit measures it on separate machines: a Redis Cluster of 3 masters, 1, 2 and then 4 limiter
 instances, and load generators, in one private network. One command creates the machines, one runs the
-benchmark, and one deletes everything.
+benchmark, one tests the bound of the lease (5.4), and one deletes everything.
 
 | Command | Does | Takes |
 | --- | --- | --- |
@@ -11,12 +11,13 @@ benchmark, and one deletes everything.
 | `aws/kit.sh budget <email> 20` | an email when you have used 50% and 100% of 20 USD in a month | seconds, once |
 | `aws/kit.sh up` | creates the machines, installs and builds on them | 15 to 25 min |
 | `aws/kit.sh run` | the benchmark; results in `results/<date>_aws/` | about 20 min |
+| `aws/kit.sh bound` | the lease bound, with the Redis clocks watched; results in `results/<date>_aws_bound/` | about 8 min |
 | `aws/kit.sh status` | what is up, and about what it has cost | seconds |
 | `aws/kit.sh down` | deletes every machine, disk, address, network and key | 2 to 4 min |
 
 **What it costs.** `SIZE=full` (the default) is 9 machines, 38 vCPUs, about **1.75 USD an hour** while
-they exist (us-east-1 prices; Singapore is a little more). One complete session (up, run, down) is about
-an hour: about 2 USD of your 100 USD credit. `SIZE=small` is 6 machines, 14 vCPUs, about 0.66 USD an hour,
+they exist (us-east-1 prices; Singapore is a little more). One complete session (up, run, bound,
+down) is about an hour: about 2 USD of your 100 USD credit. `SIZE=small` is 6 machines, 14 vCPUs, about 0.66 USD an hour,
 for an account whose vCPU quota is low.
 
 **What keeps it from costing more:**
@@ -101,6 +102,7 @@ New accounts may start with a low quota of vCPUs. If `check` says there are too 
 cd /mnt/d/GitHub/distributed-rate-limiter
 aws/kit.sh up        # asks before it creates anything; then installs and builds (15 to 25 min)
 aws/kit.sh run       # the benchmark (about 20 min); prints the table at the end
+aws/kit.sh bound     # the lease bound (about 8 min); prints one line a run
 aws/kit.sh down      # ALWAYS, when you are done; ends with "nothing more is charged"
 ```
 
@@ -116,7 +118,7 @@ If `up` stops halfway, read its message. `aws/kit.sh setup` retries the install 
 `aws/kit.sh down` removes what was made.
 
 **What `run` measures:** for 1, 2 and 4 limiters, two rules, three runs each, 30 s a run:
-- `customer`: the customer check of the thesis (burst then quota, two Redis scripts), Zipf over 10,000
+- `customer`: the customer check of the thesis (burst and quota in one Redis script), Zipf over 10,000
   Pay customers.
 - `api_default`: a leased rule, Zipf over 1,000,000 keys.
 
@@ -127,6 +129,13 @@ one limiter, and p99 latency:
 ```
 | Rule | Limiters | Checks/s, median (range) | vs 1 limiter | p99 ms, median |
 ```
+
+**What `bound` measures:** the test of Chapter 5.4 with every limiter on its own machine. One hot key of a
+leased bucket (limit 1,000, refill 100 a second), chunk caps of 1, 5 and 10%, a burst after a silence and
+steady load, three runs each. In every line `measured_over` must stay at or below `worst`, which is N × C.
+The `clock:` lines under it compare each Redis clock with the load generator's 20 times a second. The bound
+assumes that these clocks advance steadily, so a run with a `largest_step_ms` of more than a few ms does not
+count for or against it.
 
 Send the whole `results/<date>_aws/` folder back, or just say that it is there, and the evidence and the
 thesis section get written from it.
@@ -170,4 +179,4 @@ shows none running, and **CloudFormation** > **Stacks** has no `rl-thesis-bench`
 | `stack.yaml` | the CloudFormation stack: network, firewall, machines (Ubuntu 24.04), the 4-hour timer |
 | `node/redis.sh`, `node/build.sh`, `node/runtime.sh` | what runs on each kind of machine, over SSH |
 | `iam-policy.json` | the permissions of the `thesis-cli` user |
-| `test_local.sh` | runs `setup` and `run` on six Docker containers instead of AWS, to test the kit for free |
+| `test_local.sh` | runs `setup`, `run` and `bound` on six Docker containers instead of AWS, to test the kit for free |

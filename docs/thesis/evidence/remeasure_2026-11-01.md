@@ -41,6 +41,28 @@ What it does to each measurement:
 `token_bucket.lua` stores the earlier time after a backward step; that keeps the total refill
 equal to real elapsed time, so it stays as it is.
 
+**The cause (found 2026-12-28).** Two services set WSL's clock, and they disagreed. `systemd-timesyncd` follows
+internet time, Hyper-V's TimeSync follows the clock of Windows, and Windows was not synchronized (`w32tm /query
+/status`: "not synchronized", no successful sync). It was 37.6 s behind: the `Date` headers of three web servers
+agreed with WSL's clock to about 2 s. So about every 30 s the clock was set back by 35 to 37 s and, 0.2 s later,
+forward again (491 such steps since the start of the machine in `dmesg`). In November the difference was a few
+seconds, with the same rhythm. The remedy is to synchronize Windows (Settings > Time & language > Date & time >
+Sync now), then to check with `python3 tests/eval/clock_watch.py 65 127.0.0.1:7001`; it has not been tried yet.
+
+**The bound again, on the code of 2026-12-28** (`RUNS=1 tests/eval/burst_accuracy.sh`, one run per case, not a
+new median). The script now prints Redis's clock under each run.
+
+| Chunk cap | Bound N x C | Over after an idle period | Over at steady load |
+| --- | --- | --- | --- |
+| 1% | 40 | 34.7 | -0.1 |
+| 5% | 200 | 189.0 | -0.7 |
+| 10% | 400 | 381.5 | -1.3 |
+
+The steady runs saw no clock step above 7 ms. Each idle run saw one of 37.6 s, and still equals the model within
+0.2: the step fell in the 12 s of silence, when the bucket was filling anyway. In the series just before, still
+without the watcher, two steady runs were 992 and 971 over (bounds 40 and 200) and the third 81 (400), most
+likely from a step during the load.
+
 ## Also seen
 
 - **A hot Pay customer through one instance** (matrix, customer, hot key): 33,107 and 13,834

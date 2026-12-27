@@ -177,7 +177,7 @@ assumption next to the number. It is never presented as a measurement.
 
 Use dedicated Linux hosts for the load generator, each limiter and the Redis Cluster. Lab machines or
 cloud instances can provide the topology. The [AWS kit](../aws/README.md) implements the 1/2/4-limiter
-scaling sweep. Use a disposable cluster because the workloads reset test state. Record the revision,
+scaling sweep (`run`) and the lease bound with a clock watcher (`bound`). Use a disposable cluster because the workloads reset test state. Record the revision,
 binary hashes, host and Redis versions, topology, network RTT and workload parameters with the results.
 Check clock synchronization before the runs and record each Redis master's `TIME` and the load
 generator's monotonic clock throughout. Flag clock steps or drift in the results, with the affected

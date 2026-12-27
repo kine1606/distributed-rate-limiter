@@ -17,6 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "eval")]
 
 import bound_model as bm  # noqa: E402
+import bound_report  # noqa: E402
+import clock_watch  # noqa: E402
 import coverage_report  # noqa: E402
 import extrapolate  # noqa: E402
 import matrix_tables  # noqa: E402
@@ -129,6 +131,14 @@ class Week6BoundModel(unittest.TestCase):
         demand = [(k * 0.0005, 0) for k in range(4000)]
         over = bm.over_admission([t for t, _ in bm.simulate(demand, 1, 50, 100, 1)], 50, 100)
         self.assertLessEqual(over, 1 + 100 * 0.001)
+
+    def test_a_run_reports_its_excess_against_n_times_c(self):  # limit 1000: 1,007 answers allowed at one instant
+        calls = [[k % 4, 0.001, 0.002, k < 1007] for k in range(1200)]
+        r = bound_report.report({"calls": calls, "errors": 0, "send_lag_p99_s": 0.0001}, 5, "steady", 1)
+        self.assertEqual((r["allowed"], r["measured_over"], r["worst"]), (1007, 7, 200))
+
+    def test_a_clock_step_shows_even_when_it_is_undone(self):  # drift alone would hide it
+        self.assertEqual(clock_watch.summary([5.0, 5.0, 5.3, 5.0]), {"samples": 4, "drift_ms": 0.0, "largest_step_ms": 300.0})
 
     def test_the_next_chunk_stays_between_the_minimum_and_the_cap(self):  # src/lease/chunk_policy.h
         for cap in (1, 5, 8, 9, 100, 2 ** 31):
