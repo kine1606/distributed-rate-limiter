@@ -223,6 +223,10 @@ For an initial go/no-go, aim for at least **three paid activations from five inv
 
 ### Paid launch checklist
 
+On December 28, 2026, items 2 to 5 pass in the sandbox, with the payment simulator and the fake model. In item 6,
+restore, export and both pauses also work there. A box stays open until its check passes with the real payment
+company and the real model. The [sprint plan](TOKEN_API_SPRINTS.md#what-is-left) lists what is left.
+
 - [ ] Provider and payment approval for the exact service, supported selling geography, checkout terms, privacy disclosure and refund process. Confirm the gift model separately before Sprint 5 release if earlier approval only covered self-use.
 - [ ] Payment grants are idempotent under duplicate and concurrent events. Confirmed orders, grants and balances reconcile.
 - [ ] Revoking or replacing a gateway key preserves the workspace balance. Only authorized users can read or act on each workspace.

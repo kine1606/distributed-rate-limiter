@@ -94,7 +94,7 @@ Buyers cannot easily check which model answers. A 2026 study of three such servi
 | LiteLLM | Day, week, month and more, for keys, users and teams | Can go a little over by default. A strict setting refuses the request first. |
 | APIZ | A limit for each key | Not stated |
 | New API | Total for a key, and daily, weekly or monthly for subscriptions | Holds the cost first, but skips the hold for accounts with a large balance |
-| **Ours** | Day, for the workspace. **Only our operator can change it.** | Refused before the AI call. The pack and the day are checked together. |
+| **Ours** | Day, for the whole workspace. The buyer can lower it. | Refused before the AI call. The pack and the day are checked together. |
 
 LiteLLM matters here. With its strict setting (version 1.101 or later) it uses the same idea as ours: hold the
 highest possible cost, then return what was not used. So our method is rare among the hosted sellers, but it is
@@ -138,7 +138,7 @@ All of this is tested with a simulated AI provider and simulated payments. See t
 | --- | --- |
 | Not on sale | No real payment, no real AI answer and no customer yet. The others work today. |
 | Price | About five times the model price, for fewer features. About ten times APIZ for the same model in Vietnam. |
-| The buyer cannot set the daily limit | This is our main selling point, but only our operator can change it. There is no limit for each key. The default daily limit is 10M credits, the whole pack, so it protects nobody by default. |
+| One daily limit for the whole workspace | This is our main selling point. The buyer can now lower it in the storefront, but there is no limit for each key. The default is 10M credits, the whole pack, so it protects nobody until the buyer changes it. |
 | One small text service | One model, at most 8,192 input and 1,024 output tokens, no streaming |
 | Own API format | A buyer has to change code to try us and again to leave |
 | One supplier | If OpenAI stops, we stop. OpenAI does not allow reselling access to its account, so we need its written answer first. OpenRouter forbids reselling its API, so it cannot be our backup. |
@@ -163,8 +163,8 @@ would be false.
 
 ## 9. What to change first
 
-1. **Let the buyer set the limits.** Add a daily limit for each key, and let the buyer change it in the storefront.
-   Without this, rivals have better budget control for most users, even though our limit is stricter.
+1. **Add a daily limit for each key.** The buyer can already lower the limit of the whole workspace in the storefront.
+   Without a limit for each key, rivals have better budget control for most users, even though our limit is stricter.
 2. **Lower the price.** With the cost assumptions of the business plan, 25M credits for $4.99
    still leaves about $1.55 per pack (31%), just above the 30% target. The buyer would pay two times the model price
    instead of five.

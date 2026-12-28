@@ -13,6 +13,7 @@ import httpx
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+import uvicorn
 
 from rltoken.api import create_app
 from rltoken.credits import RequestBudget, Usage
@@ -355,6 +356,41 @@ class PrepaidTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.json()["error"], "ledger_unavailable")
         self.assertEqual(self.provider.generation_calls, 0)
+
+    async def test_client_that_disconnects_during_generation_is_charged_once(self):
+        await self.ledger.grant("alice", "pack", 100_000)
+        provider = FakeProvider(delay=0.5)
+
+        @asynccontextmanager
+        async def context():
+            yield PrepaidGateway(self.keys, AllowTraffic(), provider, self.ledger, b"a" * 32)
+
+        server = uvicorn.Server(uvicorn.Config(
+            create_app(gateway_context=context), host="127.0.0.1", port=0, log_level="error",
+        ))
+        serving = asyncio.create_task(server.serve())
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    await asyncio.sleep(0.02)
+                _, writer = await asyncio.open_connection(*server.servers[0].sockets[0].getsockname())
+                body = b'{"input":"one two three","max_output_tokens":16}'
+                writer.write(b"POST /v1/text HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n"
+                             + f"Authorization: Bearer {self.alice}\r\nIdempotency-Key: gone\r\n".encode()
+                             + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+                while not provider.generation_calls:
+                    await asyncio.sleep(0.02)
+                writer.close()
+                while (row := (await self.ledger.usage("alice", 1, None))[0])["state"] == "dispatching":
+                    await asyncio.sleep(0.05)
+        finally:
+            server.should_exit = True
+            await serving
+        self.assertEqual((row["state"], provider.generation_calls), ("settled", 1))
+        balance = await self.ledger.balance("alice")
+        self.assertEqual((balance["wallet_credits_held"], balance["daily_credits_charged"]),
+                         ("0.0", row["response"]["credits_charged"]))
+        self.assertTrue((await self.ledger.audit())["ok"])
 
     async def test_wrong_fingerprint_key_cannot_open_existing_ledger(self):
         await self.ledger.ready(b"first")

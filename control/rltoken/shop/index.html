@@ -30,15 +30,38 @@
         <div><h1 id="workspace"></h1><p>Prepaid credits for text generation.</p></div>
         <button id="refresh">Refresh</button>
       </div>
+      <p id="low-balance" class="low" hidden><span id="low-text"></span> <a href="#packs">Top up</a></p>
+      <section id="steps" class="section card" hidden>
+        <h2>Get started</h2>
+        <ol>
+          <li id="step-key">Create an API key.</li>
+          <li>Run the example request that appears with the new key.</li>
+          <li>Press Refresh and find the request and its charge under Recent usage.</li>
+        </ol>
+      </section>
       <div class="balances">
         <div class="card"><div class="label">Wallet credits</div><strong id="wallet">—</strong></div>
-        <div class="card"><div class="label">Daily credits left</div><strong id="daily">—</strong><p>Resets at midnight UTC</p></div>
+        <div class="card"><div class="label">Daily credits left</div><strong id="daily">—</strong><p>Resets at midnight UTC</p>
+          <form id="limit-form">
+            <label for="limit">Your daily limit</label>
+            <div class="inline"><input id="limit" type="number" min="0" max="10000000" step="1" required><button type="submit">Save</button></div>
+          </form>
+        </div>
         <div class="card"><div class="label">Credits held</div><strong id="held">—</strong></div>
       </div>
       <section class="section">
         <h2>Credit packs</h2>
         <p id="rates"></p>
+        <p id="model-limits"></p>
         <div id="packs" class="packs"></div>
+        <form id="calculator" class="card calculator">
+          <h3>What does a request cost?</h3>
+          <div class="inline">
+            <div><label for="calc-input">Input tokens</label><input id="calc-input" type="number" min="1" value="1000" required></div>
+            <div><label for="calc-output">Output tokens</label><input id="calc-output" type="number" min="1" value="200" required></div>
+          </div>
+          <output id="calc-result" for="calc-input calc-output"></output>
+        </form>
         <p>Received a gift? <a href="/shop/claim">Claim it</a>.</p>
       </section>
       <div class="details section">
@@ -60,6 +83,10 @@
       <section class="section card">
         <h2>Recent usage</h2>
         <div id="usage" class="rows"></div>
+        <form class="export" action="/v1/shop/usage.csv">
+          <label for="month">Billing month (UTC)</label>
+          <div class="inline"><input id="month" name="month" type="month" pattern="20[0-9]{2}-[0-9]{2}" placeholder="2026-12" required><button type="submit">Download CSV</button></div>
+        </form>
       </section>
     </section>
     <section id="claim" class="auth card" hidden>
@@ -102,6 +129,7 @@
       </div>
       <p>Test credits only. No payment details are collected.</p>
     </section>
+    <p id="support" hidden></p>
   </main>
 </body>
 </html>

@@ -148,6 +148,7 @@ def create_app(
             "max_input_tokens": MAX_INPUT_TOKENS,
             "min_output_tokens": MIN_OUTPUT_TOKENS,
             "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "support_contact": os.environ.get("TOKEN_API_SUPPORT_CONTACT"),
             **offers,
         }
 

@@ -21,6 +21,8 @@ LOGGER = logging.getLogger("uvicorn.error.rltoken")
 DEFAULT_DAILY_TENTHS = 100_000_000
 # At the current supplier tariff, one credit tenth corresponds to 10 USD nanodollars.
 NANOS_PER_TENTH = 10
+# A refused request holds no credits, so its row only serves a retry under the same key.
+REFUSED_RETENTION = timedelta(days=1)
 ACTIVE_CUSTOMER_STATES = {"reserved", "dispatching", "uncertain"}
 
 
@@ -180,14 +182,15 @@ class Ledger:
 
     async def snapshot(self, db, workspace, day):
         await db.execute("""
-            SELECT total.available AS wallet_available, total.held AS wallet_held,
+            SELECT total.available AS wallet_available, total.held AS wallet_held, total.largest AS largest_grant,
                    COALESCE(d.limit_tenths, CASE WHEN wallet.next_daily_day <= %s THEN wallet.next_daily_limit_tenths
                        ELSE wallet.daily_limit_tenths END, %s) AS daily_limit,
                    COALESCE(d.held_tenths, 0) AS daily_held, COALESCE(d.spent_tenths, 0) AS daily_spent
             FROM (
                 SELECT COALESCE(SUM(granted_tenths - spent_tenths - held_tenths - reversed_tenths)
                            FILTER (WHERE state = 'active'), 0) AS available,
-                       COALESCE(SUM(held_tenths), 0) AS held
+                       COALESCE(SUM(held_tenths), 0) AS held,
+                       COALESCE(MAX(granted_tenths) FILTER (WHERE state = 'active'), 0) AS largest
                 FROM token_grants WHERE workspace = %s
             ) AS total
             LEFT JOIN token_wallets wallet ON wallet.workspace = %s
@@ -200,7 +203,9 @@ class Ledger:
     async def balance(self, workspace: str) -> dict:
         async with self.transaction() as db:
             day = (await self.now(db)).astimezone(UTC).date()
-            return balance_fields(await self.snapshot(db, workspace, day), day)
+            snapshot = await self.snapshot(db, workspace, day)
+            low = snapshot["largest_grant"] > 0 and snapshot["wallet_available"] * 5 <= snapshot["largest_grant"]
+            return {**balance_fields(snapshot, day), "low_balance": low}
 
     async def set_daily_limit(self, workspace: str, amount: int) -> date:
         if not 0 <= amount <= MAX_CREDIT_TENTHS:
@@ -225,7 +230,10 @@ class Ledger:
         async with self.transaction() as db:
             await self.workspace_lock(db, workspace)
             now = await self.now(db)
-            await db.execute("SELECT * FROM token_requests WHERE workspace = %s AND idem = %s", (workspace, key))
+            # The row lock keeps the cleanup in recover() from deleting a refused request that is being retried.
+            await db.execute("""
+                SELECT * FROM token_requests WHERE workspace = %s AND idem = %s FOR UPDATE
+            """, (workspace, key))
             row = await db.fetchone()
             if row is None:
                 await db.execute("""
@@ -481,6 +489,13 @@ class Ledger:
                 recovered += 1
             except (RuntimeError, psycopg.Error) as error:
                 LOGGER.error("request %s could not be recovered: %r", item["id"], error)
+        async with self.transaction() as db:
+            await db.execute("""
+                DELETE FROM token_requests WHERE id IN (
+                    SELECT id FROM token_requests WHERE state = 'retryable' AND created_at < clock_timestamp() - %s
+                    ORDER BY created_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+                )
+            """, (REFUSED_RETENTION,))
         return recovered
 
     async def get(self, workspace: str, request_id: str):
@@ -493,6 +508,22 @@ class Ledger:
                 SELECT * FROM token_requests WHERE workspace = %s AND seq < %s ORDER BY seq DESC LIMIT %s
             """, (workspace, before if before is not None else MAX_CREDIT_TENTHS, limit))
             return await db.fetchall()
+
+    async def billing(self, first: date, end: date, workspace: str | None = None):
+        """Yield the requests billed on the UTC days from `first` up to `end`, newest first, a page at a time."""
+        before = MAX_CREDIT_TENTHS
+        while True:
+            async with self.transaction() as db:
+                await db.execute("""
+                    SELECT * FROM token_requests WHERE (%s::text IS NULL OR workspace = %s)
+                        AND day >= %s AND day < %s AND seq < %s ORDER BY seq DESC LIMIT 1000
+                """, (workspace, workspace, first, end, before))
+                rows = await db.fetchall()
+            for row in rows:
+                yield row
+            if len(rows) < 1000:
+                return
+            before = rows[-1]["seq"]
 
     async def configure_platform(self, *, budget: int | None = None, paused: bool | None = None):
         if budget is not None and not 0 <= budget <= MAX_CREDIT_TENTHS:

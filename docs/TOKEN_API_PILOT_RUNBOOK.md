@@ -43,7 +43,8 @@ curl --cacert "$stage_ca" -fsS https://localhost:8443/readyz
 
 Set `TOKEN_PILOT_HTTPS_PORT` in the environment file to use a different port. Open
 `https://localhost:8443/shop` from a test browser that trusts this staging CA. The isolated
-stage uses a test model, simulated checkout and a local CA. The production certificate and DNS
+stage uses a test model, simulated checkout and a local CA. Set `TOKEN_PILOT_SUPPORT_CONTACT` in the
+environment file to show a contact for help, refunds and abuse reports. The production certificate and DNS
 depend on the deployed hostname. [Caddy internal TLS](https://caddyserver.com/docs/caddyfile/directives/tls)
 
 ## Rehearse and operate
@@ -67,6 +68,8 @@ control/.venv/bin/python scripts/token_pilot_rehearsal.py --project token-pilot 
 | Change the sale slots and the packs per workspace | `python -m rltoken.ledger_cli set-sales-limits <slots> <per-workspace>` |
 | Start or stop the repeat-purchase bonus | `python -m rltoken.ledger_cli start-bonus <campaign>` or `stop-bonus`. Off by default. |
 | See who qualifies for a bonus and what it cost | `python -m rltoken.ledger_cli bonus-report <campaign>` |
+| List open alerts | `python -m rltoken.ledger_cli alerts` |
+| Export a month's usage or orders as CSV | `python -m rltoken.ledger_cli export usage 2026-12` or `export orders 2026-12` |
 | Match ledger projections and open supplier holds | `python -m rltoken.ledger_cli audit` |
 | Match payment state, saved offers and credit grants | `python -m rltoken.ledger_cli audit-checkouts` |
 | Find a notice or request that cannot be processed | Look for `could not be applied` or `could not be recovered` in the gateway log. It stays queued and does not hold up the others. |
@@ -85,6 +88,30 @@ probe. Controlled sales and generation pauses keep readiness available. The pilo
 outbox age, supplier exposure and sales headroom. Inspect readiness and failure reason logs,
 checkout-to-grant delays, pending refunds and backup job results during each pilot review.
 The staging latency sample measures same-host HTTPS requests with simulated inference.
+
+### Alerts
+
+Run `alerts` every few minutes from the host's scheduler and send its output to the operator when it exits
+with a status other than 0. A command that cannot reach the ledger also fails, so an outage is reported too.
+Check the age of the last backup in the same job. Set `BACKUPS` to the folder that holds them:
+
+```bash
+pilot exec -T gateway python -m rltoken.ledger_cli alerts
+find "$BACKUPS" -name '*.dump' -mmin -1560 | grep -q . || echo "no ledger backup in the last 26 hours"
+```
+
+| Alert | Meaning | First step |
+| --- | --- | --- |
+| `payment_not_credited` | A payment notice has waited and its order is more than five minutes old | `replay-checkouts`, then the gateway log |
+| `payment_needs_review` | A payment does not match its order, or came after the order closed | `audit-checkouts`, then refund or correct it |
+| `limiter_failures` | The limiter gave no verified answer in the last 15 minutes | `/readyz`, then the limiter and Redis |
+| `provider_errors` | Three or more failed or unclear model calls in the last 15 minutes | The provider's status page. `pause` if it goes on. |
+| `supplier_cost_unreconciled` | A model call ended without a confirmed cost | `audit` lists it. Then `reconcile-supplier`. |
+| `supplier_budget_low` | Less than 20% of the supplier budget is left | `pause-sales`, then review the budget |
+| `generation_paused` | Generation is stopped, by the operator or after unexpected usage | Find the reason before `resume` |
+| `ledger_mismatch`, `checkout_mismatch` | An audit found totals that differ | `pause` and `pause-sales`, then `audit` or `audit-checkouts` |
+
+The request checks read the latest 1,000 requests.
 
 ### Staging rehearsal on December 23, 2026
 
@@ -130,8 +157,9 @@ A review before the gift work found and fixed these faults. Each has a regressio
 | 3 | An expired session left the storefront without a sign-in form | The form returns |
 
 The 110 control-plane tests and the staging rehearsal passed after these changes and the gift work.
-Rate-limited requests still write a ledger row before the limiter refuses them. Add retention or a check
-ahead of the ledger before opening signup beyond invited workspaces.
+Rate-limited requests still write a ledger row before the limiter refuses them. The gateway deletes refused
+requests after one day, at most 1,000 every five seconds. Add a check ahead of the ledger before opening
+signup beyond invited workspaces.
 
 ## Day-30 review of repeat purchases
 
@@ -182,7 +210,7 @@ discount, or work on activation, depending on what the low-balance buyers did.
 | --- | --- |
 | Market and merchant | Selling entity, buyer geography, currency, terms, privacy disclosure and support contact |
 | Payment processor | Written product eligibility, hosted test checkout, verified callbacks, refund and dispute workflow, and observed fees |
-| Model provider | Written clearance for the prepaid service, a bounded internal project, and reconciled count, generation and cache charges |
+| Model provider | Written clearance for the prepaid service, a bounded internal project, and reconciled count, generation and cache charges. `rltoken.provider_check` runs the [first bounded check](../control/README.md#check-the-real-model). |
 | Production environment | One region, a budget and restore objective, production DNS and certificate, private database and cache, separate secrets and a completed restore drill |
 | First buyer | Matching confirmed payment, credit grant, first receipt and provider usage record |
 

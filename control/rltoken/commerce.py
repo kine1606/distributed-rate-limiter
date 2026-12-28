@@ -20,6 +20,7 @@ from .ledger import NANOS_PER_TENTH
 LOGGER = logging.getLogger("uvicorn.error.rltoken")
 CHECKOUT_TTL = timedelta(minutes=30)
 SESSION_SECONDS = 8 * 60 * 60
+GRANT_DELAY_SECONDS = 300
 GIFT_CODE = re.compile(r"gift_[A-Za-z0-9_-]{43}")
 CAMPAIGN_ID = re.compile(r"[a-z][a-z0-9-]{0,39}")
 TRANSITIONS = {
@@ -555,6 +556,42 @@ class Commerce:
             gifts = await db.fetchone()
             return {"controls": controls, "funding": await self.funding(db), "orders": orders,
                     "gifts": gifts, **outbox, **supplier}
+
+    async def alerts(self):
+        """List what an operator must look at now. An empty list means nothing does."""
+        report = await self.pilot_report()
+        ledger, checkouts = await self.ledger.audit(), await self.audit()
+        async with self.ledger.transaction() as db:
+            await db.execute("""
+                SELECT COUNT(*) FILTER (WHERE response->>'error' IN ('limiter_unavailable','limiter_unverified'))
+                           AS limiter_failures,
+                       COUNT(*) FILTER (WHERE state = 'uncertain' OR response->>'error' IN (
+                           'count_unavailable','generation_failed','usage_outside_reservation')) AS provider_errors
+                FROM (SELECT * FROM token_requests ORDER BY seq DESC LIMIT 1000) recent
+                WHERE created_at > clock_timestamp() - interval '15 minutes'
+            """)
+            found = await db.fetchone()
+            await db.execute("""
+                SELECT COUNT(*) AS unreconciled FROM token_requests
+                WHERE state IN ('uncertain','released') AND supplier_hold_nanos > 0
+            """)
+            found.update(await db.fetchone())
+        funds = report["funding"]
+        left = funds["budget_nanos"] - funds["spent_nanos"] - funds["held_nanos"]
+        checks = {
+            "ledger_mismatch": not ledger["ok"],
+            "checkout_mismatch": not checkouts["ok"],
+            "generation_paused": report["controls"]["generation_paused"],
+            "payment_not_credited": report["undelivered_notices"] > 0
+            and report["oldest_outstanding_checkout_seconds"] > GRANT_DELAY_SECONDS,
+            "payment_needs_review": report["orders"].get("review", 0) > 0,
+            "limiter_failures": found["limiter_failures"] > 0,
+            "provider_errors": found["provider_errors"] >= 3,
+            "supplier_cost_unreconciled": found["unreconciled"] > 0,
+            "supplier_budget_low": left * 5 < funds["budget_nanos"],
+        }
+        return {"ok": not any(checks.values()), "alerts": [name for name, raised in checks.items() if raised],
+                "supplier_budget_left_nanos": left, **found}
 
     async def audit(self):
         async with self.ledger.transaction() as db:

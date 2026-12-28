@@ -5,9 +5,11 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sys
 
 from .catalog import DEFAULT_CATALOG, Catalog
 from .commerce import CheckoutError, Commerce
+from .export import month_range, orders_csv, usage_csv
 from .keys import WORKSPACE_ID
 from .ledger import Ledger
 
@@ -59,6 +61,10 @@ def main():
     bonus_report = sub.add_parser("bonus-report")
     bonus_report.add_argument("campaign")
     sub.add_parser("pilot-report")
+    sub.add_parser("alerts")
+    export = sub.add_parser("export")
+    export.add_argument("records", choices=("usage", "orders"))
+    export.add_argument("month", help="UTC month, such as 2026-12")
     args = parser.parse_args()
     dsn = os.environ.get("TOKEN_API_LEDGER_DSN")
     if not dsn:
@@ -70,7 +76,7 @@ def main():
         ledger = Ledger(dsn)
         if args.command in {"publish-catalog", "simulate-payment", "replay-checkouts", "audit-checkouts",
                             "pause-sales", "resume-sales", "enable-gifts", "disable-gifts", "revoke-gift-code",
-                            "set-sales-limits", "start-bonus", "stop-bonus", "bonus-report", "pilot-report"}:
+                            "set-sales-limits", "start-bonus", "stop-bonus", "bonus-report", "pilot-report", "alerts"}:
             commerce = Commerce(ledger, os.environ.get("TOKEN_API_CHECKOUT_SECRET", ""))
         match args.command:
             case "init":
@@ -115,12 +121,23 @@ def main():
                 return await commerce.bonus_report(args.campaign)
             case "pilot-report":
                 return await commerce.pilot_report()
+            case "alerts":
+                return await commerce.alerts()
+            case "export":
+                first, end = month_range(args.month)
+                lines = (orders_csv(ledger, first, end) if args.records == "orders"
+                         else usage_csv(ledger.billing(first, end), operator=True))
+                async for text in lines:
+                    sys.stdout.write(text)
+                return None
         return {"ok": True}
 
     try:
         result = asyncio.run(run())
     except (ValueError, CheckoutError) as error:
         parser.error(str(error))
+    if result is None:
+        return
     print(json.dumps(result, default=str))
     if result.get("ok") is False:
         raise SystemExit(1)

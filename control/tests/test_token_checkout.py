@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+import csv
+from datetime import UTC, date, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,7 @@ from rltoken.api import create_app
 from rltoken.catalog import Catalog, DEFAULT_CATALOG
 from rltoken.commerce import CheckoutError, Commerce
 from rltoken.credits import RequestBudget, Usage
+from rltoken.export import month_range, orders_csv, usage_csv
 from rltoken.fake_provider import FakeProvider
 from rltoken.keys import WorkspaceKeys
 from rltoken.ledger import Ledger
@@ -758,3 +761,158 @@ class BonusTest(ShopCase):
         await self.ledger.migrate()
         self.assertEqual(await self.shop.bonus_report("day30"), report)
         await self.assert_reconciled()
+
+
+class OperationsTest(ShopCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.api_key = self.keys.issue("alice")[1]
+
+    async def text(self, client, key, cap=16):
+        return await client.post("/v1/text", json={"input": "one two three", "max_output_tokens": cap}, headers={
+            "Authorization": f"Bearer {self.api_key}", "Idempotency-Key": key,
+        })
+
+    async def sql(self, statement, *values):
+        async with self.ledger.transaction() as db:
+            await db.execute(statement, values)
+            return await db.fetchall() if db.description else None
+
+    async def test_buyer_sets_a_lower_daily_limit_that_stops_generation(self):
+        alice = await self.client(self.alice)
+        await self.ledger.grant("alice", "pack", 100_000_000)
+        path = "/v1/shop/daily-limit"
+        self.assertEqual((await (await self.client()).put(path, json={"credits": 1}, headers=UI)).status_code, 401)
+        self.assertEqual((await alice.put(path, json={"credits": 1})).status_code, 403)
+        for credits in (-1, 10_000_001, 1.5, "5", None):
+            self.assertEqual((await alice.put(path, json={"credits": credits}, headers=UI)).status_code, 400, credits)
+        saved = await alice.put(path, json={"credits": 100}, headers=UI)
+        self.assertEqual(saved.json()["effective_utc_day"], datetime.now(UTC).date().isoformat())
+        first = await self.text(alice, "first")
+        self.assertEqual(first.status_code, 200, first.text)
+        calls = self.provider.generation_calls
+        stopped = await self.text(alice, "second")
+        self.assertEqual((stopped.status_code, stopped.json()["error"]), (429, "daily_credit_limit"))
+        self.assertEqual(self.provider.generation_calls, calls)
+        later = await alice.put(path, json={"credits": 0}, headers=UI)
+        self.assertEqual(later.json()["effective_utc_day"], (datetime.now(UTC).date() + timedelta(days=1)).isoformat())
+        self.assertEqual((await self.ledger.balance("bob"))["daily_credit_limit"], "10000000.0")
+
+    async def test_low_balance_starts_at_a_fifth_of_the_pack(self):
+        self.assertFalse((await self.ledger.balance("alice"))["low_balance"])
+        await self.ledger.grant("alice", "pack", 1_000)
+        for spent, low in ((799, False), (800, True), (1_000, True)):
+            await self.sql("UPDATE token_grants SET spent_tenths = %s", spent)
+            self.assertEqual((await self.ledger.balance("alice"))["low_balance"], low, spent)
+
+    async def test_usage_export_holds_one_month_of_one_workspace(self):
+        alice = await self.client(self.alice)
+        await self.ledger.grant("alice", "pack", 100_000_000)
+        await self.ledger.grant("bob", "pack", 100_000_000)
+        self.traffic.limited.add("alice")
+        self.assertEqual((await self.text(alice, "refused")).status_code, 429)
+        self.traffic.limited.clear()
+        ids = [(await self.text(alice, f"r{i}")).json()["request_id"] for i in range(3)]
+        await self.sql("INSERT INTO token_days (workspace, day, limit_tenths) VALUES (%s,%s,0), (%s,%s,0)",
+                       "alice", date(2025, 12, 31), "alice", date(2026, 1, 1))
+        await self.sql("UPDATE token_requests SET day = %s WHERE id = %s", date(2025, 12, 31), ids[0])
+        await self.sql("UPDATE token_requests SET day = %s WHERE id = %s", date(2026, 1, 1), ids[1])
+
+        async def export(month):
+            response = await alice.get("/v1/shop/usage.csv", params={"month": month})
+            self.assertEqual(response.headers["content-type"], "text/csv; charset=utf-8")
+            return list(csv.DictReader(response.text.splitlines()))
+
+        self.assertEqual([row["request_id"] for row in await export("2025-12")], [ids[0]])
+        [row] = await export("2026-01")
+        receipt = (await self.ledger.get("alice", ids[1]))["response"]
+        self.assertEqual((row["request_id"], row["state"], row["input_tokens"], row["credits_charged"]),
+                         (ids[1], "settled", "3", receipt["credits_charged"]))
+        self.assertNotIn("supplier_spent_usd_nanos", row)
+        self.assertEqual([row["request_id"] for row in await export("")], [ids[2]])
+        for month in ("2026-13", "2026-1", "x"):
+            self.assertEqual((await alice.get("/v1/shop/usage.csv", params={"month": month})).status_code, 400, month)
+        self.assertEqual((await (await self.client()).get("/v1/shop/usage.csv")).status_code, 401)
+        bob = await self.client(self.bob)
+        self.assertEqual(len((await bob.get("/v1/shop/usage.csv")).text.splitlines()), 1)
+
+        lines = [line async for line in usage_csv(self.ledger.billing(*month_range("2026-01")), operator=True)]
+        [row] = csv.DictReader(lines)
+        self.assertEqual((row["workspace"], int(row["supplier_spent_usd_nanos"])),
+                         ("alice", round(float(row["credits_charged"]) * 100)))
+
+    async def test_usage_export_reads_every_page(self):
+        await self.ledger.grant("alice", "pack", 1)
+        day = date(2026, 2, 28)
+        await self.sql("INSERT INTO token_days (workspace, day, limit_tenths) VALUES ('alice', %s, 0)", day)
+        await self.sql("""
+            INSERT INTO token_requests (id, workspace, idem, fingerprint, owner, state, day)
+            SELECT 'r' || n, 'alice', n, '', '', 'released', %s FROM generate_series(1, 2001) n
+        """, day)
+        rows = [row["id"] async for row in self.ledger.billing(*month_range("2026-02"), "alice")]
+        self.assertEqual(rows, [f"r{n}" for n in range(2001, 0, -1)])
+
+    async def test_order_export_uses_utc_months(self):
+        alice = await self.client(self.alice)
+        order = (await self.buy(alice)).json()
+        await self.move(order["id"], "paid")
+        for created, month, other in (("2026-01-01T00:00:00Z", "2026-01", "2025-12"),
+                                      ("2026-01-31T23:59:59Z", "2026-01", "2026-02")):
+            await self.sql("UPDATE token_orders SET created_at = %s", created)
+            [row] = csv.DictReader([line async for line in orders_csv(self.ledger, *month_range(month))])
+            self.assertEqual((row["id"], row["state"], row["amount_minor"], row["currency"], row["created_at"]),
+                             (order["id"], "paid", "499", "USD", created))
+            self.assertEqual(len([line async for line in orders_csv(self.ledger, *month_range(other))]), 1)
+
+    async def test_refused_requests_are_deleted_after_a_day_and_billed_ones_stay(self):
+        alice = await self.client(self.alice)
+        await self.ledger.grant("alice", "pack", 100_000_000)
+        settled = (await self.text(alice, "settled")).json()["request_id"]
+        self.traffic.limited.add("alice")
+        old = (await self.text(alice, "old")).json()["request_id"]
+        await self.sql("UPDATE token_requests SET created_at = created_at - interval '25 hours'")
+        new = (await self.text(alice, "new")).json()["request_id"]
+        await self.ledger.recover()
+        self.assertEqual({row["id"] for row in await self.sql("SELECT id FROM token_requests")}, {settled, new})
+        self.traffic.limited.clear()
+        retried = await self.text(alice, "old")
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertNotEqual(retried.json()["request_id"], old)
+        await self.assert_reconciled()
+
+    async def test_alerts_name_what_needs_the_operator(self):
+        alice = await self.client(self.alice)
+        await self.ledger.grant("alice", "pack", 100_000_000)
+        await self.text(alice, "fine")
+        self.assertEqual((await self.shop.alerts())["alerts"], [])
+
+        async def expect(*names):
+            report = await self.shop.alerts()
+            self.assertEqual((report["ok"], report["alerts"]), (False, list(names)))
+
+        order = (await self.buy(alice)).json()
+        await self.shop.provider_transition(order["id"], "paid")
+        self.assertTrue((await self.shop.alerts())["ok"])
+        await self.sql("UPDATE token_orders SET created_at = created_at - interval '6 minutes'")
+        await expect("payment_not_credited")
+        await self.shop.replay_pending()
+        await self.ledger.configure_platform(paused=True)
+        await expect("generation_paused")
+        await self.ledger.configure_platform(paused=False, budget=1_000)
+        await expect("supplier_budget_low")
+        await self.ledger.configure_platform(budget=20_000_000_000)
+
+        self.provider.outcome = "failed"
+        for i in range(3):
+            self.assertTrue((await self.shop.alerts())["ok"], i)
+            await self.text(alice, f"bad{i}")
+        await expect("provider_errors")
+        await self.sql("UPDATE token_requests SET created_at = created_at - interval '16 minutes'")
+        self.assertTrue((await self.shop.alerts())["ok"])
+        self.provider.outcome = "uncertain"
+        await self.text(alice, "unknown")
+        await expect("supplier_cost_unreconciled")
+        await self.sql("UPDATE token_requests SET response = %s WHERE state = 'settled'", '{"error":"limiter_unverified"}')
+        await self.sql("UPDATE token_requests SET created_at = clock_timestamp() WHERE state = 'settled'")
+        await self.sql("UPDATE token_grants SET spent_tenths = spent_tenths + 1 WHERE reference = 'pack'")
+        await expect("ledger_mismatch", "limiter_failures", "supplier_cost_unreconciled")

@@ -1,6 +1,6 @@
 # Prepaid AI API sprint plan
 
-**Current stage.** The code of all seven sprints works in the sandbox. Sprint 6 adds the repeat-purchase bonus to the gift packs of Sprint 5 and the [staging stack and pilot runbook](TOKEN_API_PILOT_RUNBOOK.md) of Sprint 4. Every purchase flow uses a payment simulator and test credits, and gifts and the bonus are off by default. External processor sandbox verification, bounded live provider validation, the launch market, commercial approvals, evidence of gift demand and the day-30 usage of real buyers remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) and [Sprint 0 specification](TOKEN_API_SPRINT_0.md).
+**Current stage.** The code of all seven sprints works in the sandbox. [What is left](#what-is-left) needs the founder. Sprint 6 adds the repeat-purchase bonus to the gift packs of Sprint 5 and the [staging stack and pilot runbook](TOKEN_API_PILOT_RUNBOOK.md) of Sprint 4. Every purchase flow uses a payment simulator and test credits, and gifts and the bonus are off by default. External processor sandbox verification, bounded live provider validation, the launch market, commercial approvals, evidence of gift demand and the day-30 usage of real buyers remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) and [Sprint 0 specification](TOKEN_API_SPRINT_0.md).
 
 ## Schedule and release stages
 
@@ -218,6 +218,37 @@ completed the purchase, with the checkout page also checked at 390 pixels.
 **Still open.** Everything that needs real buyers: their usage at day 30, whether 2M credits is the right
 trigger, the observed fees and support time, and the comparison of repeat orders. Keep the campaign off for
 live sales until that review is done.
+
+## What is left
+
+A check of every step above against the code on December 28, 2026 found these missing parts, now built and tested:
+
+| Sprint | Part |
+| --- | --- |
+| 2 | A bounded check against the real model, and a gateway setting to use it. The setting is off, and the gateway refuses it together with simulated payments. |
+| 2 | The adapter turns reasoning off. Reasoning is billed as output and could use up a small output cap before any text appears. |
+| 3 | The buyer's own daily limit, credit calculator, first steps, low-balance notice with a top-up link, model and token limits before purchase, and support contact |
+| 3, 4 | Monthly CSV export of usage for the buyer, and of usage and orders for the operator |
+| 4 | An `alerts` command for the cases in Sprint 4 step 4, with the first step for each in the [runbook](TOKEN_API_PILOT_RUNBOOK.md#alerts) |
+| 4 | Refused requests are deleted after one day |
+| 4 | A test that closes the connection during generation and finds one charge and no open hold |
+
+The 81 token API tests pass on PostgreSQL. In 22 of 23 trials, removing one new safeguard made a test fail. The
+other trial removed a duplicate check of the month, which was then deleted. The HTTPS staging rehearsal covers the
+daily limit, both exports and the alerts, and passed. Chrome passed 23 checks of the new storefront parts, with the
+page width also checked at 390 pixels. No request has been sent to the real model.
+
+**The remaining work needs a decision, an account or money from the founder:**
+
+1. Interview five possible buyers. None is done. The script and the invitation are in [Sprint 0](TOKEN_API_SPRINT_0.md#discovery-and-approval).
+2. Choose the selling entity, country, currency and terms, and a support contact.
+3. Send the [drafted inquiry](TOKEN_API_SPRINT_0.md#draft-provider-inquiry) to OpenAI and keep its written answer. A refusal stops the hosted offer.
+4. Choose a payment company and open a test account. Its checkout and notices then replace the simulator, which is
+   new code that depends on the choice.
+5. Create an OpenAI test project with a hard spend limit and run the
+   [real model check](../control/README.md#check-the-real-model).
+6. Choose the production host and domain. The current stack runs on localhost only.
+7. Invite five buyers, then review the results before gifts and the bonus go live.
 
 ## Critical dependencies and handoff
 

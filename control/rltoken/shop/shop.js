@@ -9,6 +9,7 @@ const money = (order) => {
 };
 const numbers = new Intl.NumberFormat();
 let signedIn = false;
+let pricing;
 let poll;
 const quotes = new Map();
 const messages = {
@@ -92,14 +93,24 @@ function row(...children) {
 }
 
 async function renderDashboard(workspace) {
-  const [pricing, balances, orders, keys, usage, { bonus }] = await Promise.all([
+  const [prices, balances, orders, keys, usage, { bonus }] = await Promise.all([
     api("/v1/pricing"), api("/v1/shop/balance"), api("/v1/shop/orders"),
     api("/v1/shop/keys"), api("/v1/shop/usage"), api("/v1/shop/bonus"),
   ]);
+  pricing = prices;
   byId("workspace").textContent = workspace;
   byId("wallet").textContent = numbers.format(balances.wallet_credits_available);
   byId("daily").textContent = numbers.format(balances.daily_credits_available);
   byId("held").textContent = numbers.format(balances.wallet_credits_held);
+  byId("limit").value = Math.floor(balances.daily_credit_limit);
+  byId("low-text").textContent = `${numbers.format(balances.wallet_credits_available)} credits left, 20% or less of your pack.`;
+  byId("low-balance").hidden = !balances.low_balance;
+  byId("step-key").className = keys.keys.some((key) => !key.revoked) ? "done" : "";
+  byId("steps").hidden = Number(balances.wallet_credits_available) === 0 ||
+    usage.items.some((item) => item.state === "settled");
+  byId("month").value ||= new Date().toISOString().slice(0, 7);
+  byId("model-limits").textContent = `Text requests to ${pricing.model}. Up to ${numbers.format(pricing.max_input_tokens)} input tokens ` +
+    `and ${numbers.format(pricing.max_output_tokens)} output tokens in each request.`;
   const rates = pricing.credits_per_token;
   byId("rates").textContent = `${rates.uncached_input} credit per input token, ${rates.cached_input} when cached, ${rates.output} per output token.`;
   rows("packs", pricing.packs, (pack) => {
@@ -129,6 +140,7 @@ async function renderDashboard(workspace) {
     if (pricing.gifts_enabled) buy("Buy as a gift", "gift");
     return card;
   }, "No packs are published.");
+  calculate();
   rows("orders", orders.orders, (order) => {
     const link = element("a", `${money(order)} · ${numbers.format(order.credits)}${order.bonus_credits
       ? ` + ${numbers.format(order.bonus_credits)} bonus` : ""} credits`);
@@ -165,8 +177,8 @@ async function renderCheckout() {
     claimed: "The recipient has claimed this gift.",
   }[order.gift_status || order.state] || order.state;
   if (gift && byId("gift").hidden) {
-    const pricing = await api("/v1/pricing");
-    byId("gift-model").textContent = `${numbers.format(order.credits)} credits for text requests to ${pricing.model} on this service.`;
+    const { model } = await api("/v1/pricing");
+    byId("gift-model").textContent = `${numbers.format(order.credits)} credits for text requests to ${model} on this service.`;
   }
   byId("gift").hidden = !gift;
   byId("gift-delivery").hidden = order.gift_status !== "ready";
@@ -180,6 +192,19 @@ async function renderCheckout() {
   if (signedIn && (order.state === "pending" || order.provider_status !== order.state && order.state === "open")) {
     poll = setTimeout(() => renderCheckout().catch((error) => notify(error.message)), 2500);
   }
+}
+
+function calculate() {
+  const [input, output] = ["calc-input", "calc-output"].map((id) => byId(id).valueAsNumber);
+  if (!(input >= 1 && output >= 1)) {
+    byId("calc-result").textContent = "Enter both token counts.";
+    return;
+  }
+  const rates = pricing.credits_per_token;
+  const cost = input * rates.uncached_input + output * rates.output;
+  const packs = pricing.packs.map((pack) =>
+    `${numbers.format(Math.floor(pack.credits / cost))} such requests from ${pack.package_id}`);
+  byId("calc-result").textContent = [`${numbers.format(cost)} credits for each request`, ...packs].join(" · ");
 }
 
 function clearKey() {
@@ -243,6 +268,20 @@ byId("claim-form").addEventListener("submit", async (event) => {
   }
 });
 
+byId("limit-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const saved = await api("/v1/shop/daily-limit", "PUT", { credits: byId("limit").valueAsNumber });
+    await renderDashboard(byId("workspace").textContent);
+    notify(saved.effective_utc_day > new Date().toISOString().slice(0, 10)
+      ? "You have already used more than that today. The new limit starts at midnight UTC." : "Daily limit saved.");
+  } catch (error) {
+    notify(error.message);
+  }
+});
+byId("calculator").addEventListener("input", calculate);
+byId("calculator").addEventListener("submit", (event) => event.preventDefault());
+
 action(byId("gift-link"), async () => {
   const gift = await api(`/v1/shop/orders/${checkoutId}/gift-code`, "POST");
   byId("gift-url").value = location.origin + gift.claim_path;
@@ -273,6 +312,10 @@ for (const button of document.querySelectorAll("[data-outcome]")) {
     await renderCheckout();
   });
 }
+api("/v1/pricing").then(({ support_contact: contact }) => {
+  byId("support").textContent = `Help, refunds and abuse reports: ${contact}`;
+  byId("support").hidden = !contact;
+}).catch(() => {});
 readClaimLink();
 window.addEventListener("hashchange", readClaimLink);
 api("/v1/shop/session").then((user) => showWorkspace(user.workspace)).catch((error) => {

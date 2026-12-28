@@ -1,12 +1,16 @@
 """Offline Responses API contract with no outbound calls."""
 
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 import httpx
 
 from rltoken.credits import MODEL_ID, RequestBudget, settlement_tenths
-from rltoken.fake_provider import GenerationUncertain, ProviderUnavailable
+from rltoken.fake_provider import FakeProvider, GenerationUncertain, ProviderUnavailable
+from rltoken.gateway import configured_provider
+from rltoken.provider_check import INPUTS, check
 from rltoken.responses_provider import ResponsesProvider
 
 
@@ -41,7 +45,7 @@ class ResponsesProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(path, "/v1/responses")
         self.assertEqual(generation, calls[0][1] | {
             "max_output_tokens": 500, "service_tier": "default", "store": False, "truncation": "disabled",
-            "prompt_cache_options": {"mode": "explicit"},
+            "prompt_cache_options": {"mode": "explicit"}, "reasoning": {"effort": "none"},
         })
         self.assertEqual(result.provider_request_id, "req_mock")
         self.assertEqual(result.provider_response_id, "resp_mock")
@@ -101,3 +105,47 @@ class ResponsesProviderTest(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertTrue(result.invalid_usage)
                 self.assertIsNone(result.usage)
+
+    async def test_real_provider_needs_a_choice_a_key_a_ledger_and_no_sandbox_checkout(self):
+        async def provider(ledger=True, **env):
+            with patch.dict(os.environ, env):
+                async with configured_provider(ledger) as chosen:
+                    return chosen
+
+        self.assertIsInstance(await provider(TOKEN_API_PROVIDER_KEY="test"), FakeProvider)
+        real = {"TOKEN_API_PROVIDER": "openai", "TOKEN_API_PROVIDER_KEY": "test"}
+        chosen = await provider(**real)
+        self.assertIsInstance(chosen, ResponsesProvider)
+        self.assertEqual((str(chosen.client.base_url), chosen.client.headers["authorization"]),
+                         ("https://api.openai.com", "Bearer test"))
+        for ledger, env in ((False, real), (True, real | {"TOKEN_API_PROVIDER_KEY": ""}),
+                            (True, real | {"TOKEN_API_CHECKOUT_SECRET": "x" * 32}),
+                            (True, {"TOKEN_API_PROVIDER": "other"})):
+            with self.subTest(ledger=ledger, env=env), self.assertRaises(ValueError):
+                await provider(ledger, **env)
+
+    async def test_provider_check_compares_counts_and_stops_at_the_first_failure(self):
+        async def run(billed=1_000, status=200, writes=0):
+            calls = []
+
+            def respond(request):
+                calls.append(request.url.path)
+                if request.url.path.endswith("/input_tokens"):
+                    return httpx.Response(200, json={"input_tokens": 1_000})
+                body = self.fixture()
+                body["usage"].update(input_tokens=billed, output_tokens=60, output_tokens_details={"reasoning_tokens": 0})
+                body["usage"]["input_tokens_details"]["cache_write_tokens"] = writes
+                return httpx.Response(status, json=body)
+
+            async with httpx.AsyncClient(base_url="https://test.invalid", transport=httpx.MockTransport(respond)) as client:
+                return await check(ResponsesProvider(client)), len(calls)
+
+        report, calls = await run()
+        # 800 uncached and 200 cached input tokens with 60 output tokens cost 1,120 credits at 100 nanodollars.
+        self.assertEqual((report["ok"], calls, report["cost_usd_nanos"]), (True, 6, len(INPUTS) * 112_000))
+        report, calls = await run(billed=999)
+        self.assertEqual((report["ok"], calls), (False, 6))
+        for fault, error in (({"status": 401}, "ProviderUnavailable"), ({"status": 500}, "GenerationUncertain"),
+                             ({"writes": 1}, "usage_not_accepted")):
+            report, calls = await run(**fault)
+            self.assertEqual((report["ok"], calls, report["requests"][0]["error"]), (False, 2, error))

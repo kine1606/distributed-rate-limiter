@@ -12,6 +12,7 @@ x-gateway: &gateway
     TOKEN_API_READY_RULE: pilot_ready
     TOKEN_API_PAYMENT_REPLAY_SECONDS: 5
     TOKEN_API_SECURE_COOKIES: 1
+    TOKEN_API_SUPPORT_CONTACT: "${TOKEN_PILOT_SUPPORT_CONTACT:-}"
   volumes:
     - keys:/var/lib/token-api
 

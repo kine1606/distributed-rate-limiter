@@ -1,5 +1,7 @@
 """Responses API contract adapter for bounded internal validation."""
 
+from contextlib import asynccontextmanager
+
 import httpx
 
 from .credits import MODEL_ID, RequestBudget, Usage
@@ -10,8 +12,19 @@ from .fake_provider import Completion, GenerationUncertain, ProviderUnavailable
 REJECTED = {400, 401, 403, 404, 413, 422, 429}
 
 
+@asynccontextmanager
+async def open_responses(key: str):
+    if not key:
+        raise ValueError("set TOKEN_API_PROVIDER_KEY to the key of a bounded test project")
+    # The gateway applies its own shorter deadline.
+    async with httpx.AsyncClient(
+        base_url="https://api.openai.com", headers={"Authorization": f"Bearer {key}"}, timeout=60,
+    ) as client:
+        yield ResponsesProvider(client)
+
+
 class ResponsesProvider:
-    """The caller owns the HTTP client and credentials. The app still selects the fake provider."""
+    """The caller owns the HTTP client and credentials."""
 
     model = MODEL_ID
     settings_version = "responses-standard-text-v1"
@@ -38,6 +51,8 @@ class ResponsesProvider:
             **self.payload(text), "max_output_tokens": budget.max_output_tokens,
             "service_tier": "default", "store": False, "truncation": "disabled",
             "prompt_cache_options": {"mode": "explicit"},
+            # Reasoning is billed as output and can use up a small output cap before any text appears.
+            "reasoning": {"effort": "none"},
         }
         try:
             # Do not replay a generation POST when receipt by the provider is ambiguous.

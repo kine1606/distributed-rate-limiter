@@ -34,6 +34,7 @@ from .credits import (
 from .fake_provider import Completion, FakeProvider, GenerationUncertain, ProviderUnavailable
 from .keys import WorkspaceKeys
 from .limiter import CheckDecision, open_limiter
+from .responses_provider import open_responses
 
 
 MAX_BODY_BYTES = 64 * 1024
@@ -260,6 +261,24 @@ class TextGateway(GatewayRuntime):
 
 
 @asynccontextmanager
+async def configured_provider(ledger: bool):
+    choice = os.environ.get("TOKEN_API_PROVIDER", "fake")
+    if choice == "fake":
+        yield FakeProvider(
+            os.environ.get("TOKEN_API_FAKE_OUTCOME", "ok"),
+            float(os.environ.get("TOKEN_API_FAKE_DELAY", "0")),
+        )
+        return
+    if choice != "openai":
+        raise ValueError("TOKEN_API_PROVIDER must be fake or openai")
+    if not ledger or os.environ.get("TOKEN_API_CHECKOUT_SECRET"):
+        # Simulated payments would buy real inference, and only the ledger holds the supplier budget.
+        raise ValueError("the openai provider needs a ledger and cannot run with the sandbox checkout")
+    async with open_responses(os.environ.get("TOKEN_API_PROVIDER_KEY", "")) as provider:
+        yield provider
+
+
+@asynccontextmanager
 async def configured_gateway():
     path = os.environ.get("TOKEN_API_KEYS_DB")
     dsn = os.environ.get("TOKEN_API_LEDGER_DSN")
@@ -269,14 +288,10 @@ async def configured_gateway():
         yield None
         return
     keys = WorkspaceKeys(Path(path))
-    provider = FakeProvider(
-        os.environ.get("TOKEN_API_FAKE_OUTCOME", "ok"),
-        float(os.environ.get("TOKEN_API_FAKE_DELAY", "0")),
-    )
     timeout = float(os.environ.get("TOKEN_API_LIMITER_TIMEOUT", "0.2"))
     if not 0 < timeout < float("inf"):
         raise ValueError("limiter deadline must be finite and positive")
-    async with open_limiter(
+    async with configured_provider(bool(dsn)) as provider, open_limiter(
         os.environ.get("TOKEN_API_LIMITER", "127.0.0.1:50051"),
         os.environ.get("TOKEN_API_TRAFFIC_RULE", "demo"),
         timeout,

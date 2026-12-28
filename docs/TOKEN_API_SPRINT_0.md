@@ -1,6 +1,6 @@
 # Sprint 0 — prepaid inference pilot
 
-**Status.** The local pricing and credit calculator is implemented. Five prospect interviews, the selling market, provider confirmation, and processor eligibility remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) for the pilot assumptions and the [full sprint plan](TOKEN_API_SPRINTS.md) for delivery.
+**Status.** The decisions below are implemented in the sandbox. Five prospect interviews, the selling market, provider confirmation, and processor eligibility remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) for the pilot assumptions and the [full sprint plan](TOKEN_API_SPRINTS.md) for delivery.
 
 ## Runnable sandbox
 

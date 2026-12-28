@@ -99,6 +99,8 @@ kill "$TOKEN_API_GATEWAY_PID"
 | `TOKEN_API_LIMITER_TIMEOUT` | `0.2` seconds per `Check` |
 | `TOKEN_API_MAX_IN_FLIGHT` | `4` concurrent request pipelines per process |
 | `TOKEN_API_PROVIDER_TIMEOUT` | `2` seconds each for mock count and generation |
+| `TOKEN_API_SUPPORT_CONTACT` | None. When set, the storefront shows it for help, refunds and abuse reports. |
+| `TOKEN_API_PROVIDER` | `fake`. `openai` sends real requests, see [Check the real model](#check-the-real-model). |
 | `TOKEN_API_FAKE_OUTCOME` | `ok`, `count_error`, `failed`, or `uncertain` |
 | `TOKEN_API_FAKE_DELAY` | `0` seconds of generation delay. A delay beyond the provider deadline yields an uncertain receipt. |
 
@@ -136,7 +138,9 @@ dispatch stop generation. A same-key retry can retrieve its receipt after a gate
 | --- | --- |
 | Read balances and charges | Authenticated `GET /v1/balance`, `GET /v1/usage?limit=50` and `GET /v1/requests/{id}`. Use `next_before` as `before` to page usage backwards. |
 | Give test credits | `python -m rltoken.ledger_cli grant <workspace> <unique-reference> <credits>`. Repeating the same grant is idempotent. |
-| Change a daily limit | `python -m rltoken.ledger_cli set-daily-limit <workspace> <credits>`. A reduction below committed use takes effect on the next UTC day. |
+| Change a daily limit | `python -m rltoken.ledger_cli set-daily-limit <workspace> <credits>`. A reduction below committed use takes effect on the next UTC day. The buyer can also change it in the storefront, up to 10M credits, so it does not restrict a workspace against its will. |
+| Export a month of billing records | `python -m rltoken.ledger_cli export usage 2026-12` or `export orders 2026-12` prints CSV. Months are in UTC. Usage is listed by billing day and includes the supplier cost. |
+| See what needs attention | `python -m rltoken.ledger_cli alerts` lists the open alerts and exits with status 1 when there is one. The [runbook](../docs/TOKEN_API_PILOT_RUNBOOK.md#alerts) explains each. |
 | Reconcile projections | `python -m rltoken.ledger_cli audit`. Compares grants, UTC days and supplier exposure with the journal and lists outstanding supplier holds. |
 | Recover expired work | The gateway checks automatically. `python -m rltoken.ledger_cli recover` processes an additional batch. |
 | Control generation and budget | `pause`, `resume`, and `set-budget <usd-nanos>` via `rltoken.ledger_cli`. The initial test ceiling is 20,000,000,000 USD nanodollars ($20). |
@@ -146,11 +150,31 @@ An abandoned pre-dispatch hold can expire safely. If generation may have started
 becomes uncertain and the request is never resubmitted under the same key. After the 24-hour
 reconciliation window, the customer receives a no-charge release if usage is unconfirmed. The
 supplier hold remains until reconciled. The journal and receipts omit input and generated text.
+Requests that were refused before any credits were held are deleted after one day. A later retry with
+the same key starts a new request.
+
+`GET /v1/balance` sets `low_balance` when 20% or less of the largest active credit grant is left.
+
+#### Check the real model
 
 The [Responses adapter](rltoken/responses_provider.py) has offline contract tests for matching input,
-the output cap, and Standard no-cache-write generation. The gateway still selects the fake model.
-Activating real generation requires a bounded test project and validation of count endpoint
-billing, actual usage, and provider cost. [OpenAI token count](https://developers.openai.com/api/docs/guides/token-counting) · [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+the output cap, and Standard generation without cache writes or reasoning. No real request has been sent
+yet. With the key of an OpenAI test project that has a hard spend limit, run:
+
+```bash
+read -rs TOKEN_API_PROVIDER_KEY && export TOKEN_API_PROVIDER_KEY
+PYTHONPATH=control control/.venv/bin/python -m rltoken.provider_check --spend
+```
+
+It sends three small text requests, which cost less than $0.001 in total at the published rates. It
+compares the counted input with the billed input, and checks the tier, cache writes and that each answer
+has text. It stops at the first refused or unclear request and exits with status 1 when a check fails.
+Compare the reported cost with the project's usage page, and look there for any charge for token counting.
+
+After that, a gateway with a ledger can use the real model with `TOKEN_API_PROVIDER=openai` and
+`TOKEN_API_PROVIDER_TIMEOUT=30`. Give a test workspace credits with `grant`. The gateway does not start
+with the real model while `TOKEN_API_CHECKOUT_SECRET` is set, because the sandbox checkout gives credits
+for simulated payments. [OpenAI token count](https://developers.openai.com/api/docs/guides/token-counting) · [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ```bash
 TOKEN_API_TEST_LEDGER_DSN="$TOKEN_API_LEDGER_DSN" control/run_tests.sh \
@@ -179,6 +203,10 @@ card details. Follow the link back to the workspace. The order and balance appea
 fulfillment. Create an API key, copy the JSON request and see the charge in recent usage. An API
 key is scoped to inference and reads. The separate sign-in key opens a time-limited workspace
 session for checkout and key management.
+
+The page also has a calculator for the cost of a request, the first steps until the first successful
+request, a notice with a top-up link when 20% or less of the pack is left, a daily limit that the buyer
+can set, and a CSV download of a month's usage.
 
 To change an offer, copy `rltoken/packs.json`, keep the old version unpublished and publish a
 new version with the new terms. Run `rltoken.ledger_cli publish-catalog <path>`. The storefront

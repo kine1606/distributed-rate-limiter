@@ -58,6 +58,17 @@ a { color: var(--accent); }
 .row:last-child { border-bottom: 0; }
 .row small { color: var(--muted); }
 .rows { margin-top: 9px; }
+.low { padding: 9px 13px; margin-top: 16px; background: #fff2d4; color: #5c491f; border-radius: 7px; }
+#steps ol { margin: 8px 0 0; padding-left: 20px; color: var(--muted); }
+#steps .done { text-decoration: line-through; }
+.inline { display: flex; align-items: end; gap: 8px; margin-top: 4px; }
+.inline > div { flex: 1; }
+.inline button { white-space: nowrap; }
+#limit-form, .export, .calculator { margin-top: 14px; }
+.export { max-width: 340px; }
+.calculator h3 { margin: 0 0 8px; font-size: 1rem; }
+.calculator output { display: block; margin-top: 12px; font-weight: 650; }
+#support { margin-top: 27px; }
 .auth, .checkout { max-width: 590px; margin-inline: auto; }
 .auth form, .checkout-actions { margin-top: 18px; display: grid; gap: 8px; }
 .checkout h1, .auth a + h1 { margin-top: 16px; }

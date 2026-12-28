@@ -1,12 +1,13 @@
 """Workspace storefront and hosted payment simulator routes."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 import os
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 import sqlite3
@@ -14,7 +15,9 @@ from starlette.concurrency import run_in_threadpool
 
 from .commerce import CheckoutError, SESSION_SECONDS, public_order
 from .credits import MAX_CREDIT_TENTHS
+from .export import month_range, usage_csv
 from .gateway import IDEMPOTENCY_KEY, RequestError, read_bounded_body, read_json_request, reply
+from .ledger import DEFAULT_DAILY_TENTHS
 
 
 ASSETS = Path(__file__).with_name("shop")
@@ -39,6 +42,10 @@ class Quote(Input):
 
 class Claim(Input):
     code: Annotated[str, Field(max_length=64)]
+
+
+class DailyLimit(Input):
+    credits: Annotated[int, Field(ge=0, le=DEFAULT_DAILY_TENTHS // 10)]
 
 
 class Payment(Input):
@@ -191,6 +198,15 @@ async def wallet(request: Request):
     return reply(await shop(request).ledger.balance(await account(request)))
 
 
+@router.put("/v1/shop/daily-limit", openapi_extra=json_body(DailyLimit))
+async def daily_limit(request: Request):
+    require_ui(request)
+    workspace = await account(request)
+    body = await read_json_request(request, DailyLimit, MAX_SHOP_BODY_BYTES)
+    effective = await shop(request).ledger.set_daily_limit(workspace, body.credits * 10)
+    return reply({"credits": body.credits, "effective_utc_day": effective.isoformat()})
+
+
 @router.get("/v1/shop/bonus")
 async def bonus(request: Request):
     return reply({"bonus": await shop(request).bonus_offer(await account(request))})
@@ -200,6 +216,20 @@ async def bonus(request: Request):
 async def usage(request: Request):
     workspace = await account(request)
     return await request.app.state.gateway.usage(workspace, 20, None)
+
+
+@router.get("/v1/shop/usage.csv")
+async def usage_export(request: Request, month: str | None = None):
+    workspace = await account(request)
+    month = month or datetime.now(UTC).strftime("%Y-%m")
+    try:
+        first, end = month_range(month)
+    except ValueError:
+        raise RequestError(400, "invalid_month") from None
+    return StreamingResponse(
+        usage_csv(shop(request).ledger.billing(first, end, workspace)), media_type="text/csv",
+        headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="usage-{month}.csv"'},
+    )
 
 
 @router.get("/v1/shop/keys")

@@ -200,6 +200,24 @@ def rehearse_bonus(stage, client, workspace):
     return {"granted": True, "offers_shown": report["campaign"]["offers_shown"]}
 
 
+def rehearse_operations(stage, client, key, receipt):
+    """Lower the buyer's daily limit, download the billing records and read the alerts."""
+    used = float(client.get("/v1/shop/balance").raise_for_status().json()["daily_credits_charged"])
+    # One credit above today's use leaves too little room for any request.
+    for credits, status in ((int(used) + 1, 429), (10_000_000, 200)):
+        client.put("/v1/shop/daily-limit", headers=UI, json={"credits": credits}).raise_for_status()
+        assert text(client, key, f"daily-limit-{status}").status_code == status
+    month = time.strftime("%Y-%m", time.gmtime())
+    export = client.get("/v1/shop/usage.csv", params={"month": month}).raise_for_status().text
+    assert receipt["request_id"] in export
+    operator = stage.execute("gateway", "python", "-m", "rltoken.ledger_cli", "export", "usage", month).decode()
+    assert receipt["request_id"] in operator and "supplier_spent_usd_nanos" in operator
+    orders = stage.execute("gateway", "python", "-m", "rltoken.ledger_cli", "export", "orders", month).decode()
+    assert orders.count(",paid,") == 3
+    assert stage.operator("alerts")["alerts"] == []
+    return {"usage_rows": len(export.splitlines()) - 1, "alerts_clear": True}
+
+
 def latency(call, n):
     samples = []
     for index in range(n):
@@ -267,6 +285,7 @@ def rehearse(stage):
 
         gift = rehearse_gift(stage, alice, carol)
         bonus = rehearse_bonus(stage, dave, "dave")
+        operations = rehearse_operations(stage, alice, key, receipt)
         stage.operator("pause")
         assert text(alice, key, "pause-probe").json()["error"] == "generation_paused"
         assert alice.get(receipt["status_url"], headers={"Authorization": f"Bearer {key}"}).status_code == 200
@@ -302,7 +321,8 @@ def rehearse(stage):
             exercise_outage(stage, alice, service)
         assert stage.operator("audit")["ok"]
         assert stage.operator("audit-checkouts")["ok"]
-        print(json.dumps({"passed": True, "gift": gift, "bonus": bonus, "restore": recovered, "latency": timings}, indent=2))
+        print(json.dumps({"passed": True, "gift": gift, "bonus": bonus, "operations": operations,
+                          "restore": recovered, "latency": timings}, indent=2))
 
 
 if __name__ == "__main__":
