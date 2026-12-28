@@ -123,8 +123,8 @@ class Ledger:
     async def grant(self, workspace: str, reference: str, amount: int, daily_limit: int | None = None) -> bool:
         if not 0 < amount <= MAX_CREDIT_TENTHS or not reference:
             raise ValueError("grant amount and unique reference are required")
-        if reference.startswith("order:"):
-            raise ValueError("order references are reserved for checkout fulfillment")
+        if reference.startswith(("order:", "bonus:")):
+            raise ValueError("order and bonus references are reserved for checkout fulfillment")
         if daily_limit is not None and not 0 <= daily_limit <= MAX_CREDIT_TENTHS:
             raise ValueError("daily limit is out of range")
         async with self.transaction() as db:

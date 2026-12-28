@@ -59,6 +59,7 @@ async def run():
     assert before['controls']['sales_paused'] and before['controls']['generation_paused']
     assert before['orders'].get('pending') == 1
     assert (before['gifts']['claimed'], before['gifts']['used']) == (1, 1)
+    assert (await shop.bonus_report('rehearsal'))['bonus']['granted'] == 1
     assert (await ledger.balance('bob'))['wallet_credits_available'] == '0.0'
     original = await ledger.get('alice', evidence['receipt_id'])
     assert original['state'] == 'settled' and original['response']['credits_charged'] == evidence['charge']
@@ -174,6 +175,31 @@ def rehearse_gift(stage, buyer, recipient):
     return {"claimed": True, "recipient_charge": charged}
 
 
+def rehearse_bonus(stage, client, workspace):
+    """Sell a pack with the bonus to a workspace that has used the service and is low on credits."""
+    stage.operator("grant", workspace, "rehearsal-credits", "1000")
+    stage.operator("set-sales-limits", "6", "1")
+    stage.operator("start-bonus", "rehearsal")
+
+    def offer():
+        return client.get("/v1/shop/bonus").raise_for_status().json()["bonus"]
+
+    assert offer() is None
+    key = client.post("/v1/shop/keys", headers=UI).raise_for_status().json()["api_key"]
+    text(client, key, "qualifying-text").raise_for_status()
+    assert offer()["bonus_credits"] == 500_000
+    order = quote(client, "bonus").raise_for_status().json()
+    stage.operator("stop-bonus")
+    assert offer() is None and order["bonus_credits"] == 500_000
+    assert pay(client, order, "paid")["state"] == "paid"
+    report = stage.operator("bonus-report", "rehearsal")
+    assert (report["bonus"]["granted"], report["bonus"]["unused_tenths"]) == (1, 5_000_000)
+    credits = float(client.get("/v1/shop/balance").raise_for_status().json()["wallet_credits_available"])
+    assert 10_500_000 < credits < 10_501_000
+    assert stage.operator("audit")["ok"] and stage.operator("audit-checkouts")["ok"]
+    return {"granted": True, "offers_shown": report["campaign"]["offers_shown"]}
+
+
 def latency(call, n):
     samples = []
     for index in range(n):
@@ -217,6 +243,7 @@ def rehearse(stage):
         httpx.Client(base_url=url, verify=tls) as alice,
         httpx.Client(base_url=url, verify=tls) as bob,
         httpx.Client(base_url=url, verify=tls) as carol,
+        httpx.Client(base_url=url, verify=tls) as dave,
         TemporaryDirectory(prefix="token-pilot-backup-") as directory,
     ):
         wait_ready(alice, 200)
@@ -226,6 +253,7 @@ def rehearse(stage):
         login(alice, stage, "alice")
         login(bob, stage, "bob")
         login(carol, stage, "carol")
+        login(dave, stage, "dave")
         stage.operator("set-budget", "999999999")
         assert quote(alice).json()["error"] == "pilot_funding_unavailable"
         stage.operator("set-budget", "20000000000")
@@ -238,6 +266,7 @@ def rehearse(stage):
                    "paid_text_mock": latency(lambda i: text(alice, key, f"sample-{i}"), 8)}
 
         gift = rehearse_gift(stage, alice, carol)
+        bonus = rehearse_bonus(stage, dave, "dave")
         stage.operator("pause")
         assert text(alice, key, "pause-probe").json()["error"] == "generation_paused"
         assert alice.get(receipt["status_url"], headers={"Authorization": f"Bearer {key}"}).status_code == 200
@@ -273,7 +302,7 @@ def rehearse(stage):
             exercise_outage(stage, alice, service)
         assert stage.operator("audit")["ok"]
         assert stage.operator("audit-checkouts")["ok"]
-        print(json.dumps({"passed": True, "gift": gift, "restore": recovered, "latency": timings}, indent=2))
+        print(json.dumps({"passed": True, "gift": gift, "bonus": bonus, "restore": recovered, "latency": timings}, indent=2))
 
 
 if __name__ == "__main__":

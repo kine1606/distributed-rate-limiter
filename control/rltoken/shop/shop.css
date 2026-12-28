@@ -52,6 +52,7 @@ a { color: var(--accent); }
 .pack { display: grid; gap: 8px; }
 .pack strong { font-size: 1.55rem; line-height: 1.15; }
 .pack button { justify-self: start; margin-top: 6px; }
+.pack .bonus { color: var(--accent); font-weight: 650; }
 .details { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .row { padding: 11px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .row:last-child { border-bottom: 0; }

@@ -184,7 +184,7 @@ To change an offer, copy `rltoken/packs.json`, keep the old version unpublished 
 new version with the new terms. Run `rltoken.ledger_cli publish-catalog <path>`. The storefront
 and pricing API read the same published rows. An open checkout retains its original amount,
 currency, credits and tariff. Slots are limited to five for the pilot, with one self-use pack and
-one gift per workspace.
+one gift per workspace, until the operator changes them with `set-sales-limits`.
 An expired unpaid session frees its slot. A delayed payment holds its slot until resolved.
 
 | Scenario | Sandbox operator command |
@@ -220,6 +220,33 @@ Unclaimed gifts use a pilot slot and count against the supplier funding until th
 refunded. `token_order_events` records each payment change, code issue, revocation and claim, and
 `pilot-report` counts gifts sold, ready, claimed, used and refunded. Claim attempts are rate limited
 per workspace with the server's traffic rule.
+
+#### Offer a bonus on the next purchase
+
+The offer is off until the operator starts a campaign. By default it adds 500,000 bonus credits to the
+next `standard` pack a workspace buys for itself. A workspace qualifies when it has at least one
+successful request and at most 2,000,000 credits left. Credits on hold or frozen by a dispute count as
+left. The storefront shows the offer to workspaces that qualify, and the checkout decides again and saves
+the bonus on the order.
+
+| Operator action | Command |
+| --- | --- |
+| Make room for second purchases | `python -m rltoken.ledger_cli set-sales-limits <slots> <per-workspace>`, and publish a pack version whose `max_purchases_per_workspace` allows them |
+| Start the offer | `python -m rltoken.ledger_cli start-bonus <campaign>`, with `--package`, `--credits` and `--max-remaining` for other terms. The terms of a campaign cannot change later. |
+| Stop the offer | `python -m rltoken.ledger_cli stop-bonus`. Checkouts that already carry the bonus keep it until they expire. |
+| See who qualifies and what it cost | `python -m rltoken.ledger_cli bonus-report <campaign>` |
+
+| Situation | What happens |
+| --- | --- |
+| Two checkouts at the same time | Only the first carries the bonus. The other buys the pack at its normal terms. |
+| The checkout expires or the payment fails | The workspace can get the offer again |
+| Refund or dispute | The unused bonus is reversed or frozen with its order. Bonus credits already used stay charged. |
+| Purchase after a refund | No second bonus: a workspace gets one per campaign |
+
+Requests use the paid credits before the bonus. The bonus counts against the supplier funding from the
+moment of checkout. `bonus-report` lists each workspace with the rule applied to it, the bonus credits
+granted, used, reversed and unused, and the revenue and inference cost of paid orders with the bonus,
+first orders and other repeat orders. Amounts ending in `_tenths` are tenths of a credit.
 
 This is the local payment emulator. A selected processor’s hosted test checkout and webhook
 credentials are needed for the external sandbox verification.

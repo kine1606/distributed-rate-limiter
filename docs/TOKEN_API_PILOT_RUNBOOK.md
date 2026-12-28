@@ -64,6 +64,9 @@ control/.venv/bin/python scripts/token_pilot_rehearsal.py --project token-pilot 
 | Inspect capacity, sales state, queued notices and unresolved supplier requests | `python -m rltoken.ledger_cli pilot-report` |
 | Start or stop selling gifts | `python -m rltoken.ledger_cli enable-gifts` or `disable-gifts`. Gifts are off by default. |
 | Cancel an unclaimed gift link | `python -m rltoken.ledger_cli revoke-gift-code <order-id>` |
+| Change the sale slots and the packs per workspace | `python -m rltoken.ledger_cli set-sales-limits <slots> <per-workspace>` |
+| Start or stop the repeat-purchase bonus | `python -m rltoken.ledger_cli start-bonus <campaign>` or `stop-bonus`. Off by default. |
+| See who qualifies for a bonus and what it cost | `python -m rltoken.ledger_cli bonus-report <campaign>` |
 | Match ledger projections and open supplier holds | `python -m rltoken.ledger_cli audit` |
 | Match payment state, saved offers and credit grants | `python -m rltoken.ledger_cli audit-checkouts` |
 | Find a notice or request that cannot be processed | Look for `could not be applied` or `could not be recovered` in the gateway log. It stays queued and does not hold up the others. |
@@ -73,8 +76,8 @@ Use `pilot exec -T gateway` before these commands. A sales pause allows retries 
 existing orders, and prior checkouts can still settle. A generation pause blocks new dispatch
 while the API continues to serve receipts and reconcile prior work. The default pilot caps are
 five sale slots, one self-use sale and one gift per workspace, and a $20 supplier budget. The
-admission check includes settled supplier cost, supplier holds, unspent grants, unclaimed gifts, and
-pending and open orders.
+admission check includes settled supplier cost, supplier holds, unspent grants and bonuses, unclaimed
+gifts, and pending and open orders.
 Changing the budget after a checkout opens does not change its agreed terms.
 
 `/livez` checks the gateway process. `/readyz` checks PostgreSQL and the limiter’s strict Redis
@@ -129,6 +132,32 @@ A review before the gift work found and fixed these faults. Each has a regressio
 The 110 control-plane tests and the staging rehearsal passed after these changes and the gift work.
 Rate-limited requests still write a ledger row before the limiter refuses them. Add retention or a check
 ahead of the ledger before opening signup beyond invited workspaces.
+
+## Day-30 review of repeat purchases
+
+Do this before the bonus goes to real buyers.
+
+1. Run `start-bonus <campaign>` and at once `stop-bonus`, with sales paused. This saves the terms without
+   offering them. Then run `bonus-report`. For each workspace read `first_purchase_at`, `activated` and
+   `remaining_tenths`. Help the ones that never made a successful request
+   first. The ones with plenty left need a use for their credits. Only the ones running low can answer whether
+   a bonus helps.
+2. Check that 2M credits is the right trigger for these buyers, and that the supplier funding covers the packs
+   you hope to sell plus 500,000 credits each.
+3. Raise the sales limits, publish the repeatable pack version and start the campaign. Write down the support
+   minutes for each buyer, because the ledger cannot know them.
+4. At the end, run `bonus-report` again and work out the contribution of each kind of order.
+
+| Contribution of one kind of paid order | Where the number comes from |
+| --- | --- |
+| Revenue | `revenue_minor` |
+| minus inference | `inference_nanos` so far, and the unused credits at $0.10 per million as the most it can still cost |
+| minus payment fees | the processor's payout report |
+| minus support | the minutes written down, at your hourly cost |
+
+At full use the bonus costs $0.05, so with the plan's assumptions a $4.99 pack leaves about $3.00 instead of
+$3.05. With five buyers, record what happened and avoid calling it a lift. Keep the bonus, test a price
+discount, or work on activation, depending on what the low-balance buyers did.
 
 ## Backup and reopen
 

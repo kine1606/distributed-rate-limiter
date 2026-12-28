@@ -1,4 +1,4 @@
-"""Sandbox purchase, gifts, fulfillment, refunds and storefront isolation on PostgreSQL."""
+"""Sandbox purchase, gifts, bonuses, fulfillment, refunds and storefront isolation on PostgreSQL."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -534,3 +534,227 @@ class GiftTest(ShopCase):
         before = await constraints()
         await self.ledger.migrate()
         self.assertEqual(await constraints(), before)
+
+
+class BonusTest(ShopCase):
+    TWO_MILLION = 20_000_000  # tenths
+    CALL = 11_250  # tenths charged by settle()
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # What an operator does before repeat sales: a pack that can be bought again, and room for the orders.
+        packs = json.loads(DEFAULT_CATALOG.read_text())
+        packs["packs"][0]["published"] = False
+        packs["packs"].append(dict(packs["packs"][0], version=2, published=True, max_purchases_per_workspace=None))
+        packs["packs"][2]["published"] = True  # "small", which the campaign does not cover
+        await self.shop.publish(Catalog.model_validate_json(json.dumps(packs)))
+        await self.shop.set_sales_limits(50, 10)
+        await self.shop.start_bonus("day30", "standard", 500_000, 2_000_000)
+
+    async def reserve(self, workspace, key):
+        operation = (await self.ledger.claim(workspace, key, b"fixture", uuid4().hex)).row
+        await self.ledger.reserve(operation, RequestBudget(input_tokens=1000, max_output_tokens=200),
+                                  model="local-fake", settings_version="mock-v1")
+        self.assertTrue((await self.ledger.dispatch(operation)).won)
+        return operation
+
+    async def settle(self, operation):
+        await self.ledger.finish(operation, usage=Usage(input_tokens=1000, cached_input_tokens=0, output_tokens=25))
+
+    async def used(self, workspace, remaining):
+        """A workspace with one successful call and this many credit tenths left."""
+        await self.ledger.grant(workspace, "earlier", self.CALL + remaining)
+        # The hold needs more than the final charge.
+        await self.ledger.grant(workspace, "working-capital", 20_000 - self.CALL)
+        await self.settle(await self.reserve(workspace, "earlier-call"))
+        async with self.ledger.transaction() as db:
+            await self.ledger.workspace_lock(db, workspace)
+            await db.execute("SELECT id FROM token_grants WHERE workspace = %s AND reference = 'working-capital'", (workspace,))
+            await self.ledger.grant_state_locked(db, workspace, (await db.fetchone())["id"], "revoked")
+        async with self.ledger.transaction() as db:
+            await db.execute("SELECT SUM(granted_tenths - spent_tenths - reversed_tenths) AS n FROM token_grants WHERE workspace = %s",
+                             (workspace,))
+            self.assertEqual((await db.fetchone())["n"], remaining)
+
+    async def order(self, workspace, key="next", checkout_type="self"):
+        return (await self.shop.checkout(workspace, key, "standard", 2, checkout_type))[0]
+
+    async def bonus_grants(self, workspace):
+        async with self.ledger.transaction() as db:
+            await db.execute("""
+                SELECT granted_tenths, spent_tenths, reversed_tenths, state FROM token_grants
+                WHERE workspace = %s AND reference LIKE 'bonus:%%'
+            """, (workspace,))
+            return [tuple(row.values()) for row in await db.fetchall()]
+
+    async def test_who_qualifies(self):
+        await self.used("empty", 0)
+        await self.used("exact", self.TWO_MILLION)
+        await self.used("above", self.TWO_MILLION + 1)
+        await self.ledger.grant("no-call", "earlier", 10)
+        for workspace, credits in (("empty", 500_000), ("exact", 500_000), ("above", 0), ("no-call", 0), ("new", 0)):
+            with self.subTest(workspace=workspace):
+                offer = await self.shop.bonus_offer(workspace)
+                self.assertEqual(offer["bonus_credits"] if offer else 0, credits)
+                order = await self.order(workspace)
+                self.assertEqual((order["bonus_credits"], order["credits"]), (credits, 10_000_000))
+        await self.used("other-pack", 0)
+        self.assertEqual((await self.shop.checkout("other-pack", "next", "small", 1))[0]["bonus_credits"], 0)
+        eligible = {row["workspace"]: row["remaining_tenths"] for row in (await self.shop.bonus_report("day30"))["workspaces"]}
+        self.assertEqual((eligible["exact"], eligible["above"]), (self.TWO_MILLION, self.TWO_MILLION + 1))
+
+    async def test_a_hold_or_a_dispute_does_not_make_a_workspace_qualify(self):
+        await self.used("alice", self.TWO_MILLION + 5_000)
+        operation = await self.reserve("alice", "open-call")
+        self.assertEqual(await self.credits("alice"), "1998500.0")
+        self.assertIsNone(await self.shop.bonus_offer("alice"))
+        self.assertEqual((await self.order("alice"))["bonus_credits"], 0)
+        await self.settle(operation)
+        self.assertIsNotNone(await self.shop.bonus_offer("alice"))
+
+        first = await self.order("bob", "first")
+        await self.move(first["id"], "paid")
+        await self.settle(await self.reserve("bob", "call"))
+        await self.move(first["id"], "disputed")
+        self.assertEqual(await self.credits("bob"), "0.0")
+        self.assertIsNone(await self.shop.bonus_offer("bob"))
+
+    async def test_racing_orders_and_replayed_notices_grant_one_bonus(self):
+        await self.used("alice", 0)
+        orders = await asyncio.gather(*(self.order("alice", f"cart-{i}") for i in range(3)))
+        self.assertEqual(sorted(order["bonus_credits"] for order in orders), [0, 0, 500_000])
+        notices = [await self.shop.provider_transition(order["id"], "paid") for order in orders]
+        await asyncio.gather(*(self.shop.deliver(notice) for notice in notices * 3))
+        self.assertEqual(await self.credits("alice"), "30500000.0")
+        self.assertEqual(await self.bonus_grants("alice"), [(5_000_000, 0, 0, "active")])
+        self.assertIsNone(await self.shop.bonus_offer("alice"))
+        await self.assert_reconciled()
+
+    async def test_an_existing_bonus_never_blocks_a_paid_order(self):
+        await self.used("alice", 0)
+        order = await self.order("alice")
+        async with self.ledger.transaction() as db:
+            await self.ledger.workspace_lock(db, "alice")
+            await self.ledger.grant_locked(db, "alice", "bonus:day30", 5_000_000)
+        await self.move(order["id"], "paid")
+        self.assertEqual(await self.credits("alice"), "10500000.0")
+        self.assertEqual({row["problem"] for row in (await self.shop.audit())["discrepancies"]},
+                         {"missing_bonus", "orphaned_bonus_grant"})
+        with self.assertRaises(ValueError):
+            await self.ledger.grant("bob", "bonus:day30", 5_000_000)
+
+    async def test_refund_before_and_after_partial_use(self):
+        await self.used("alice", 0)
+        order = await self.order("alice")
+        await self.move(order["id"], "paid")
+        await self.move(order["id"], "refunded")
+        self.assertEqual(await self.bonus_grants("alice"), [(5_000_000, 0, 5_000_000, "revoked")])
+        # The bonus was given once. Buying again after the refund does not give another.
+        self.assertEqual((await self.order("alice", "again"))["bonus_credits"], 0)
+
+        await self.used("bob", 0)
+        order = await self.order("bob")
+        await self.move(order["id"], "paid")
+        async with self.ledger.transaction() as db:
+            # Fixture: the paid pack is used up except for 1,000 tenths, so the next call reaches the bonus.
+            await db.execute("UPDATE token_grants SET granted_tenths = 1000 WHERE workspace = 'bob' AND reference LIKE 'order:%'")
+        await self.settle(await self.reserve("bob", "into-the-bonus"))
+        self.assertEqual(await self.bonus_grants("bob"), [(5_000_000, self.CALL - 1_000, 0, "active")])
+        operation = await self.reserve("bob", "open-during-refund")
+        await self.move(order["id"], "refunded")
+        await self.settle(operation)
+        spent = 2 * self.CALL - 1_000
+        self.assertEqual(await self.bonus_grants("bob"), [(5_000_000, spent, 5_000_000 - spent, "revoked")])
+        self.assertEqual(await self.credits("bob"), "0.0")
+        bonus = (await self.shop.bonus_report("day30"))["bonus"]
+        self.assertEqual((bonus["granted"], bonus["used"], bonus["refunded"], bonus["unused_tenths"]), (2, 1, 2, 0))
+        self.assertEqual((bonus["spent_on_refunded_orders_tenths"], bonus["reversed_tenths"]), (spent, 10_000_000 - spent))
+
+    async def test_a_dispute_freezes_the_bonus_with_its_order(self):
+        await self.used("alice", 0)
+        order = await self.order("alice")
+        await self.move(order["id"], "paid")
+        await self.move(order["id"], "disputed")
+        self.assertEqual(await self.credits("alice"), "0.0")
+        await self.assert_reconciled()
+        await self.move(order["id"], "paid")
+        self.assertEqual(await self.credits("alice"), "10500000.0")
+        await self.assert_reconciled()
+        async with self.ledger.transaction() as db:
+            await db.execute("UPDATE token_grants SET state = 'frozen' WHERE reference = 'bonus:day30'")
+        self.assertEqual((await self.shop.audit())["discrepancies"][0]["problem"], "bonus_state_mismatch")
+        async with self.ledger.transaction() as db:
+            await db.execute("UPDATE token_orders SET bonus_credits = 1 WHERE id = %s", (order["id"],))
+        self.assertEqual((await self.shop.audit())["discrepancies"][0]["problem"], "bonus_terms_mismatch")
+        async with self.ledger.transaction() as db:
+            await db.execute("UPDATE token_grants SET granted_tenths = 10, state = 'active' WHERE reference = 'bonus:day30'")
+        self.assertEqual((await self.shop.audit())["discrepancies"][0]["problem"], "offer_snapshot_mismatch")
+
+    async def test_stopping_the_offer_keeps_the_terms_of_open_checkouts(self):
+        for workspace in ("alice", "bob", "carol"):
+            await self.used(workspace, 0)
+        kept, lapsed = await self.order("alice"), await self.order("bob")
+        await self.shop.stop_bonus()
+        self.assertIsNone(await self.shop.bonus_offer("carol"))
+        self.assertEqual((await self.order("carol"))["bonus_credits"], 0)
+        self.assertEqual((await self.order("alice"))["id"], kept["id"])
+        await self.move(kept["id"], "paid")
+        self.assertEqual(await self.credits("alice"), "10500000.0")
+
+        async with self.ledger.transaction() as db:
+            await db.execute("UPDATE token_orders SET expires_at = now() - interval '1 minute' WHERE id = %s", (lapsed["id"],))
+        await self.shop.start_bonus("day30", "standard", 500_000, 2_000_000)
+        self.assertEqual((await self.order("bob", "after-expiry"))["bonus_credits"], 500_000)
+        for changed in (("day30", "standard", 1, 2_000_000), ("day30", "standard", 500_000, 1),
+                        ("other", "trial", 500_000, 2_000_000), ("Bad name", "standard", 1, 1), ("other", "standard", 0, 1)):
+            with self.assertRaises(ValueError):
+                await self.shop.start_bonus(*changed)
+        await self.assert_reconciled()
+
+    async def test_the_bonus_is_funded_and_only_for_self_use(self):
+        await self.used("alice", 0)
+        await self.shop.set_gifts_enabled(True)
+        self.assertEqual((await self.order("alice", "gift", "gift"))["bonus_credits"], 0)
+        funds = (await self.shop.pilot_report())["funding"]
+        needed = funds["budget_nanos"] - funds["available_for_new_sales_nanos"] + 105_000_000 * 10
+        await self.ledger.configure_platform(budget=needed - 1)
+        with self.assertRaises(CheckoutError) as refused:
+            await self.order("alice")
+        self.assertEqual(refused.exception.body["error"], "pilot_funding_unavailable")
+        await self.ledger.configure_platform(budget=needed)
+        order = await self.order("alice")
+        for status in ("open", "paid"):
+            self.assertEqual((await self.shop.pilot_report())["funding"]["available_for_new_sales_nanos"], 0, status)
+            await self.move(order["id"], "paid")
+
+    async def test_buyer_sees_the_offer_and_the_operator_can_repeat_the_report(self):
+        await self.used("alice", 0)
+        alice, bob = await self.client(self.alice), await self.client(self.bob)
+        first = await self.order("bob", "first")
+        await self.move(first["id"], "paid")
+        for _ in range(2):
+            self.assertEqual((await alice.get("/v1/shop/bonus")).json()["bonus"],
+                             {"campaign": "day30", "package_id": "standard", "bonus_credits": 500_000})
+        self.assertIsNone((await bob.get("/v1/shop/bonus")).json()["bonus"])
+        self.assertEqual((await (await self.client()).get("/v1/shop/bonus")).status_code, 401)
+        order = (await self.buy(alice, version=2)).json()
+        self.assertEqual((order["credits"], order["bonus_credits"], order["amount_minor"]), (10_000_000, 500_000, 499))
+        await alice.post(order["checkout_url"] + "/pay", json={"outcome": "paid"}, headers=UI)
+        self.assertEqual(await self.credits("alice"), "10500000.0")
+        self.assertEqual((await alice.get("/v1/shop/orders")).json()["orders"][0]["bonus_credits"], 500_000)
+        await self.move((await self.order("bob", "second"))["id"], "paid")
+
+        report = await self.shop.bonus_report("day30")
+        self.assertEqual(await self.shop.bonus_report("day30"), report)
+        self.assertEqual((report["campaign"]["offers_shown"], report["campaign"]["on_offer"]), (1, True))
+        self.assertEqual((report["bonus"]["checkouts"], report["bonus"]["granted"], report["bonus"]["unused_tenths"]),
+                         (1, 1, 5_000_000))
+        self.assertEqual([(row["kind"], row["orders"], row["revenue_minor"]) for row in report["paid_self_orders"]],
+                         [("bonus:day30", 1, 499), ("first", 1, 499), ("repeat", 1, 499)])
+        self.assertEqual([(row["workspace"], row["activated"], row["taken"], row["eligible"]) for row in report["workspaces"]],
+                         [("alice", True, True, False), ("bob", False, False, False)])
+        with self.assertRaises(CheckoutError):
+            await self.shop.bonus_report("unknown")
+        await self.ledger.migrate()
+        self.assertEqual(await self.shop.bonus_report("day30"), report)
+        await self.assert_reconciled()

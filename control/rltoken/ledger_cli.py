@@ -47,6 +47,17 @@ def main():
     sub.add_parser("disable-gifts")
     revoke = sub.add_parser("revoke-gift-code")
     revoke.add_argument("order_id")
+    limits = sub.add_parser("set-sales-limits")
+    limits.add_argument("slots", type=int)
+    limits.add_argument("per_workspace", type=int)
+    start = sub.add_parser("start-bonus")
+    start.add_argument("campaign")
+    start.add_argument("--package", default="standard")
+    start.add_argument("--credits", type=int, default=500_000)
+    start.add_argument("--max-remaining", type=int, default=2_000_000)
+    sub.add_parser("stop-bonus")
+    bonus_report = sub.add_parser("bonus-report")
+    bonus_report.add_argument("campaign")
     sub.add_parser("pilot-report")
     args = parser.parse_args()
     dsn = os.environ.get("TOKEN_API_LEDGER_DSN")
@@ -59,7 +70,7 @@ def main():
         ledger = Ledger(dsn)
         if args.command in {"publish-catalog", "simulate-payment", "replay-checkouts", "audit-checkouts",
                             "pause-sales", "resume-sales", "enable-gifts", "disable-gifts", "revoke-gift-code",
-                            "pilot-report"}:
+                            "set-sales-limits", "start-bonus", "stop-bonus", "bonus-report", "pilot-report"}:
             commerce = Commerce(ledger, os.environ.get("TOKEN_API_CHECKOUT_SECRET", ""))
         match args.command:
             case "init":
@@ -94,6 +105,14 @@ def main():
                 await commerce.set_gifts_enabled(args.command == "enable-gifts")
             case "revoke-gift-code":
                 await commerce.rotate_gift_code(args.order_id)
+            case "set-sales-limits":
+                await commerce.set_sales_limits(args.slots, args.per_workspace)
+            case "start-bonus":
+                await commerce.start_bonus(args.campaign, args.package, args.credits, args.max_remaining)
+            case "stop-bonus":
+                await commerce.stop_bonus()
+            case "bonus-report":
+                return await commerce.bonus_report(args.campaign)
             case "pilot-report":
                 return await commerce.pilot_report()
         return {"ok": True}

@@ -191,6 +191,11 @@ async def wallet(request: Request):
     return reply(await shop(request).ledger.balance(await account(request)))
 
 
+@router.get("/v1/shop/bonus")
+async def bonus(request: Request):
+    return reply({"bonus": await shop(request).bonus_offer(await account(request))})
+
+
 @router.get("/v1/shop/usage")
 async def usage(request: Request):
     workspace = await account(request)

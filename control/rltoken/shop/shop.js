@@ -92,9 +92,9 @@ function row(...children) {
 }
 
 async function renderDashboard(workspace) {
-  const [pricing, balances, orders, keys, usage] = await Promise.all([
+  const [pricing, balances, orders, keys, usage, { bonus }] = await Promise.all([
     api("/v1/pricing"), api("/v1/shop/balance"), api("/v1/shop/orders"),
-    api("/v1/shop/keys"), api("/v1/shop/usage"),
+    api("/v1/shop/keys"), api("/v1/shop/usage"), api("/v1/shop/bonus"),
   ]);
   byId("workspace").textContent = workspace;
   byId("wallet").textContent = numbers.format(balances.wallet_credits_available);
@@ -106,6 +106,9 @@ async function renderDashboard(workspace) {
     const card = element("article", undefined, "card pack");
     card.append(element("h3", pack.package_id), element("strong", money(pack)),
       element("span", `${numbers.format(pack.credits)} credits`));
+    if (bonus?.package_id === pack.package_id) {
+      card.append(element("span", `+ ${numbers.format(bonus.bonus_credits)} bonus credits when you buy for yourself`, "bonus"));
+    }
     const buy = (label, type, className) => {
       const button = element("button", label, className);
       const quote = `${type}/${pack.package_id}/${pack.version}`;
@@ -127,7 +130,8 @@ async function renderDashboard(workspace) {
     return card;
   }, "No packs are published.");
   rows("orders", orders.orders, (order) => {
-    const link = element("a", `${money(order)} · ${numbers.format(order.credits)} credits`);
+    const link = element("a", `${money(order)} · ${numbers.format(order.credits)}${order.bonus_credits
+      ? ` + ${numbers.format(order.bonus_credits)} bonus` : ""} credits`);
     link.href = order.checkout_url;
     return row(link, element("small", order.gift_status ? `gift · ${order.gift_status}` : order.state));
   }, "No orders yet.");
@@ -152,6 +156,9 @@ async function renderCheckout() {
   const order = await api(`/v1/shop/orders/${checkoutId}`);
   const gift = order.checkout_type === "gift";
   byId("summary").textContent = `${numbers.format(order.credits)} credits · ${money(order)} · version ${order.version}`;
+  byId("bonus").textContent = `Includes ${numbers.format(order.bonus_credits)} bonus credits, once per workspace. ` +
+    "They have no cash value and cannot be moved. A refund of this order removes the unused bonus.";
+  byId("bonus").hidden = !order.bonus_credits;
   byId("order-state").textContent = {
     paid: "Payment confirmed. Credits are available.",
     ready: "Payment confirmed. The gift is ready to claim.",

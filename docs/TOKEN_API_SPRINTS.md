@@ -1,6 +1,6 @@
 # Prepaid AI API sprint plan
 
-**Current stage.** Sprint 5 adds gift packs to the sandbox storefront, on top of the Sprint 4 [staging stack and pilot runbook](TOKEN_API_PILOT_RUNBOOK.md). Every purchase flow uses a payment simulator and test credits, and gift checkout is off by default. External processor sandbox verification, bounded live provider validation, the launch market, commercial approvals and evidence of gift demand remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) and [Sprint 0 specification](TOKEN_API_SPRINT_0.md).
+**Current stage.** The code of all seven sprints works in the sandbox. Sprint 6 adds the repeat-purchase bonus to the gift packs of Sprint 5 and the [staging stack and pilot runbook](TOKEN_API_PILOT_RUNBOOK.md) of Sprint 4. Every purchase flow uses a payment simulator and test credits, and gifts and the bonus are off by default. External processor sandbox verification, bounded live provider validation, the launch market, commercial approvals, evidence of gift demand and the day-30 usage of real buyers remain open. See the [business plan](TOKEN_API_BUSINESS_PLAN.md) and [Sprint 0 specification](TOKEN_API_SPRINT_0.md).
 
 ## Schedule and release stages
 
@@ -197,6 +197,27 @@ the gift budget. Keep `disable-gifts` in force for live sales until they are rec
 | Promo is disabled | New orders exclude the offer. Existing eligible checkouts honor their saved terms until expiry. |
 
 **Exit evidence.** A reproducible eligibility report, checkout and refund tests, and a short pilot review with incremental repeat orders, contribution and support cost. With five buyers, record the observed behavior and avoid claiming a statistical lift. [Repeat-purchase offer and economics](TOKEN_API_BUSINESS_PLAN.md#offer-a-bonus-on-the-next-purchase)
+
+**Implementation.** A campaign's terms are saved once and never change. The checkout applies one rule, which
+the operator's report also uses, and saves the bonus and the credits left at that moment on the order. Payment
+creates the paid grant and the bonus grant in the same transaction, with separate journal entries. A second
+bonus for the same workspace and campaign cannot be inserted, because its grant reference is unique. Refunds
+and disputes act on both grants. The bonus counts against the supplier funding from the checkout on. The offer
+has its own operator switch, and `set-sales-limits` opens second purchases, which the pilot limits block.
+[Offer a bonus](../control/README.md#offer-a-bonus-on-the-next-purchase) ·
+[Day-30 review](TOKEN_API_PILOT_RUNBOOK.md#day-30-review-of-repeat-purchases) ·
+[Bonus tests](../control/tests/test_token_checkout.py)
+
+**Verified locally on December 28, 2026.** The HTTPS staging rehearsal sold one bonus pack to a workspace that
+had made a successful request, kept the bonus on its open checkout after the offer was stopped, and matched the
+report and both audits before and after a backup restore. The PostgreSQL tests cover the balance limits, holds
+and disputes, three racing checkouts with repeated payment notices, refunds before and after partial use, the
+funding limit and a second run of the migration. Removing each of 16 safeguards in turn made a test fail. Chrome
+completed the purchase, with the checkout page also checked at 390 pixels.
+
+**Still open.** Everything that needs real buyers: their usage at day 30, whether 2M credits is the right
+trigger, the observed fees and support time, and the comparison of repeat orders. Keep the campaign off for
+live sales until that review is done.
 
 ## Critical dependencies and handoff
 
