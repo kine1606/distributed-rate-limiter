@@ -106,28 +106,35 @@ class MerchantKeys {
   // overlap, the one started last wins: an older one finishing late (a retry) never brings back a
   // revoked key.
   void Reload(std::function<void(bool)> done = {}) {
+    done = [this, done = std::move(done)](bool ok) {
+      if (!ok) failed_.store(true, std::memory_order_relaxed);
+      if (done) done(ok);
+    };
     const std::uint64_t ticket = tickets_.fetch_add(1, std::memory_order_relaxed) + 1;
     redis_.HGetAll(std::string(kMerchantKeysHash), [this, ticket, done = std::move(done)](const HashResult& keys) mutable {
       if (keys.redis_error) {
-        if (done) done(false);
+        done(false);
         return;
       }
       redis_.HGetAll(std::string(kMerchantCapacityHash), [this, ticket, keys, done = std::move(done)](const HashResult& capacity) mutable {
         if (capacity.redis_error) {
-          if (done) done(false);
+          done(false);
           return;
         }
         redis_.HGetAll(std::string(kMerchantCheckRateHash), [this, ticket, keys, capacity, done = std::move(done)](const HashResult& checks) {
           if (checks.redis_error) {
-            if (done) done(false);
+            done(false);
             return;
           }
           Publish(ticket, keys.fields, capacity.fields, checks.fields);
-          if (done) done(true);
+          done(true);
         });
       });
     });
   }
+  // True once after a reload failed. The caller then reloads again (main.cc): the change it was for is
+  // announced only once, so a revoked key would stay in use.
+  bool TakeFailed() { return failed_.exchange(false, std::memory_order_relaxed); }
   bool ReloadAndWait(std::chrono::milliseconds timeout) {
     auto loaded = std::make_shared<std::promise<bool>>();
     auto f = loaded->get_future();
@@ -233,6 +240,7 @@ class MerchantKeys {
   const std::uint64_t id_;
   inline static std::atomic<std::uint64_t> next_id_{0};
   std::atomic<std::uint64_t> tickets_{0};
+  std::atomic<bool> failed_{false};
   std::mutex mu_;
   std::uint64_t published_ = 0;  // the ticket of the reload in use; under mu_
   std::map<std::tuple<std::string, std::uint32_t, double>, std::unique_ptr<const Rule>> rules_;

@@ -26,7 +26,8 @@
 -- a finished month that had billed overage as closed:m<month> (read by control/rlcontrol/billing.py).
 --
 -- State stores `used` (not remaining) so a plan change never rewrites history.
--- The day number comes from Redis TIME, so all instances agree on rollover.
+-- The day number comes from Redis TIME, so all instances agree on rollover. A clock that steps back up
+-- to an hour over the end of a period (an NTP step, a failover to a slower clock) does not reopen it.
 -- grace admits while used + cost <= limit + extra and counts it in `used` (free, so overage = 0).
 -- cap admits while overage_used + (the part beyond the limit) <= extra and counts that part in
 -- `overage_used`, billed separately (overage = 1).
@@ -66,17 +67,27 @@ local month = y * 12 + m - 1
 -- began the month before. A period is numbered by the calendar month it starts in, so anchor 1 is the
 -- calendar month.
 if doy - math.floor((153 * mp + 2) / 5) + 1 < anchor then month = month - 1 end
-local ny, nm = math.floor((month + 1) / 12), (month + 1) % 12 + 1  -- where the next period starts
-if nm <= 2 then ny = ny - 1 end
-local nera = math.floor(ny / 400)
-local nyoe = ny - nera * 400
-local nmp = nm > 2 and nm - 3 or nm + 9
-local ndoe = nyoe * 365 + math.floor(nyoe / 4) - math.floor(nyoe / 100) + math.floor((153 * nmp + 2) / 5)
-local month_left = (nera * 146097 + ndoe + anchor - 1 - 719468) * day_ms - now_ms
+local function month_end(n)  -- when month `n` ends and the next one starts, Unix ms
+  local ny, nm = math.floor((n + 1) / 12), (n + 1) % 12 + 1
+  if nm <= 2 then ny = ny - 1 end
+  local nera = math.floor(ny / 400)
+  local nyoe = ny - nera * 400
+  local nmp = nm > 2 and nm - 3 or nm + 9
+  local ndoe = nyoe * 365 + math.floor(nyoe / 4) - math.floor(nyoe / 100) + math.floor((153 * nmp + 2) / 5)
+  return (nera * 146097 + ndoe + anchor - 1 - 719468) * day_ms
+end
+local month_left = month_end(month) - now_ms
 
 -- The period this call counts in, the counter field that holds it, and the time until it ends.
 local field, period, reset_after = 'day', day, (day + 1) * day_ms - now_ms
 if monthly then field, period, reset_after = 'month', month, month_left end
+local st = redis.call('HMGET', KEYS[1], field, 'used', 'overage_used', 'alerts', 'bm', 'bu', 'bo', 'keep_until')
+-- The counter is already in the next period, which starts within the hour: the clock stepped back over
+-- its start. Keep counting there, or the finished period would hand out its whole quota again.
+if tonumber(st[1]) == period + 1 and reset_after <= 3600000 then
+  period = period + 1
+  reset_after = (monthly and month_end(period) or (period + 1) * day_ms) - now_ms
+end
 local period_name = (monthly and 'm' or 'd') .. period
 if topup > 0 and topup_period == period_name then limit = limit + topup end
 
@@ -89,9 +100,8 @@ if KEYS[2] then
   end
 end
 
--- 2. Load this period's counters; a new period (or first use) starts both at zero. A customer moved
+-- 2. This period's counters; a new period (or first use) starts both at zero. A customer moved
 -- between daily and monthly plans starts the new kind of period at zero.
-local st = redis.call('HMGET', KEYS[1], field, 'used', 'overage_used', 'alerts', 'bm', 'bu', 'bo', 'keep_until')
 local used = tonumber(st[2]) or 0
 local over_used = tonumber(st[3]) or 0
 local alerts = tonumber(st[4]) or 0

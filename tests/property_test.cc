@@ -47,7 +47,9 @@ namespace {
 
 std::int64_t g_now_ns = 0;
 std::int64_t FakeNow() { return g_now_ns; }
-std::int64_t NowMs() { return g_now_ns / 1'000'000; }
+std::int64_t LocalMs() { return g_now_ns / 1'000'000; }  // an instance's monotonic clock
+std::int64_t g_redis_step_ms = 0;  // how far Redis's wall clock has stepped from it, either way
+std::int64_t NowMs() { return LocalMs() + g_redis_step_ms; }  // Redis TIME
 void Advance(std::int64_t ms) { g_now_ns += ms * 1'000'000; }
 constexpr std::int64_t kDayMs = 86'400'000;
 constexpr std::int64_t kIdTtlMs = 300'000;
@@ -215,14 +217,20 @@ class ScriptRedis final : public RedisBackend {
   // lua/quota.lua.
   ScriptResult Quota(const Rule& rule, const std::string& key, std::uint32_t requested, const std::string& id) {
     const std::int64_t now = NowMs(), cost = requested, extra = rule.overage_extra;
-    const Period p = PeriodOf(rule.quota_period == QuotaPeriod::kMonth, now, rule.anchor);
+    const std::string counter = rule.name + "|" + key;
+    Period p = PeriodOf(rule.quota_period == QuotaPeriod::kMonth, now, rule.anchor);
+    if (const auto it = counters_.find(counter); it != counters_.end() && it->second.monthly == p.monthly &&
+                                                 it->second.period == p.id + 1 && p.reset_after_ms <= 3'600'000) {
+      const std::int64_t left = p.reset_after_ms;  // the clock stepped back over the period's end: stay in the next
+      p = PeriodOf(p.monthly, now + left, rule.anchor);
+      p.reset_after_ms += left;
+    }
     std::int64_t limit = rule.limit;
     if (now < rule.boost_until_ms) limit += rule.boost;
     if (rule.topup > 0 && rule.topup_period == p.name) limit += rule.topup;
     ScriptResult r;
     r.reset_after_ms = static_cast<std::uint32_t>(p.reset_after_ms);
     r.limit = static_cast<std::uint32_t>(limit);
-    const std::string counter = rule.name + "|" + key;
     if (!id.empty()) {
       if (const auto it = answers_.find(counter + "|" + id); it != answers_.end() && now <= it->second.expires_ms) {
         r.allowed = it->second.allowed;
@@ -330,6 +338,7 @@ class Model {
   std::map<std::string, ModelPlan> plans;  // what Redis holds; absent = Free
   std::vector<Usage> usage;
   std::vector<Alert> alerts;  // what the quota script published
+  std::uint64_t held_ = 0;    // quota decisions kept in their period after the clock stepped back over its start
   // What each UTC calendar month admitted, per customer, for its invoice (3.9, P3): units within
   // the plan or free grace, and billed overage units. A replayed answer adds nothing.
   std::map<std::string, std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>>> billed;
@@ -365,9 +374,15 @@ class Model {
   };
   using QuotaTerms =
       std::tuple<std::uint32_t, std::uint32_t, Overage, bool, std::uint32_t, std::int64_t, std::uint32_t, std::string, unsigned>;
-  struct Denial {
-    std::int64_t until_ms;
+  struct Denial {  // of a call of `cost`; a smaller one may still fit
+    std::int64_t until_ms;  // on the instance's clock
     QuotaTerms terms;  // a denial holds only under its plan's quota terms
+    std::uint32_t cost;
+  };
+  struct OverBurst {  // the instance's copy of a bucket Redis found short, refilled on its own clock
+    std::uint32_t burst, refill;
+    double tokens_m;
+    std::int64_t at_ms;
   };
 
   static QuotaTerms Terms(const ModelPlan& p) {
@@ -384,7 +399,7 @@ class Model {
     return r;
   }
 
-  static CheckResult OverBurst(const ModelPlan& p, double tokens_m, std::uint32_t cost) {
+  static CheckResult RateLimited(const ModelPlan& p, double tokens_m, std::uint32_t cost) {
     CheckResult r;
     r.reason = Reason::kRateLimited;
     r.limit = p.burst;
@@ -394,7 +409,7 @@ class Model {
   }
 
   CheckResult Decide(const std::string& c, std::uint32_t cost, const std::string& id) {
-    const std::int64_t now = NowMs();
+    const std::int64_t now = NowMs(), local = LocalMs();
     // The plan: read from Redis; during an outage the last one read, if the cache keeps one.
     ModelPlan plan;
     if (!down) {
@@ -411,28 +426,32 @@ class Model {
       r.reason = Reason::kSuspended;
       return r;
     }
-    // 2. A customer this instance saw run out of quota is denied until the reset, under the same terms.
+    // 2. A call this instance saw refused for quota is denied until the reset, under the same terms, and
+    // so is any call as large. A smaller one is not: it may fit what is left.
     if (const auto it = denial_.find(c); it != denial_.end()) {
-      if (now < it->second.until_ms && it->second.terms == Terms(plan)) {
+      if (local >= it->second.until_ms || it->second.terms != Terms(plan)) {
+        denial_.erase(it);
+      } else if (cost >= it->second.cost) {
         CheckResult r;
         r.reason = Reason::kQuotaExhausted;
         r.limit = plan.daily;
-        r.retry_after_ms = r.reset_after_ms = static_cast<std::uint32_t>(it->second.until_ms - now);
+        r.retry_after_ms = r.reset_after_ms = static_cast<std::uint32_t>(it->second.until_ms - local);
         return r;
       }
-      denial_.erase(it);
     }
     // A customer Redis denied for burst stays denied, by this instance alone, until its bucket holds the
     // cost: an outage does not lift that, and a call refused so does not touch the bucket (after a plan
     // change, the time since the last call Redis saw refills at the new rate). A full bucket or other
     // burst terms end it, and so does the first call Redis cannot answer.
     if (const auto over = over_burst_.find(c); over != over_burst_.end()) {
-      const Bucket& left = bucket_.at(c);
-      const double now_m = left.tokens_m + static_cast<double>(now - left.last_ms) * plan.refill;
-      if (over->second != std::pair{plan.burst, plan.refill} || now_m >= plan.burst * 1000.0) {
+      OverBurst& copy = over->second;
+      const double now_m = copy.tokens_m + static_cast<double>(local - copy.at_ms) * plan.refill;
+      if (copy.burst != plan.burst || copy.refill != plan.refill || now_m >= plan.burst * 1000.0) {
         over_burst_.erase(over);
       } else if (now_m < cost * 1000.0) {
-        return OverBurst(plan, now_m, cost);
+        return RateLimited(plan, now_m, cost);
+      } else {
+        copy.tokens_m -= cost * 1000.0;
       }
     }
     if (down) {
@@ -449,14 +468,23 @@ class Model {
     b->second.last_ms = now;
     b->second.expires_ms = now + static_cast<std::int64_t>(std::ceil(plan.burst / rate * 1000.0)) + 1000;
     if (cost * 1000.0 > tokens) {
-      over_burst_[c] = {plan.burst, plan.refill};
-      return OverBurst(plan, tokens, cost);
+      over_burst_[c] = {plan.burst, plan.refill, tokens, local};
+      denial_.erase(c);  // an instance remembers a customer's last denial only
+      return RateLimited(plan, tokens, cost);
     }
     tokens -= cost * 1000.0;
     // 4. The quota of the current period (a UTC day, or a UTC calendar month) under the plan's overage
     // policy. The limit in force adds a boost until it ends and a top-up bought for this period. A
     // request id decided in the last five minutes gets its first answer again and is not counted.
-    const Period period = PeriodOf(plan.monthly, now, plan.anchor);
+    // A clock that stepped back less than an hour over the end of a period does not reopen it.
+    Period period = PeriodOf(plan.monthly, now, plan.anchor);
+    if (const Counter& last = counters_[c]; last.monthly == period.monthly && last.period - period.id == 1 &&
+                                            period.reset_after_ms <= 3'600'000) {
+      const std::int64_t end = now + period.reset_after_ms;
+      period = PeriodOf(plan.monthly, end, plan.anchor);
+      period.reset_after_ms += end - now;
+      ++held_;
+    }
     std::int64_t limit = plan.daily;
     if (now < plan.boost_until_ms) limit += plan.boost;
     if (plan.topup > 0 && plan.topup_period == period.name) limit += plan.topup;
@@ -513,7 +541,7 @@ class Model {
     if (!a.allowed) {
       r.retry_after_ms = r.reset_after_ms;
       tokens = std::min(cap_m, tokens + cost * 1000.0);  // the burst token goes back
-      if (!r.replayed) denial_[c] = {now + r.reset_after_ms, Terms(plan)};
+      if (!r.replayed) denial_[c] = {local + r.reset_after_ms, Terms(plan), cost};
       over_burst_.erase(c);
     }
     return r;
@@ -525,7 +553,7 @@ class Model {
   std::map<std::string, Counter> counters_;
   std::map<std::string, Answer> answers_;
   std::map<std::string, Denial> denial_;
-  std::map<std::string, std::pair<std::uint32_t, std::uint32_t>> over_burst_;  // last denied for burst: the bucket's numbers
+  std::map<std::string, OverBurst> over_burst_;  // last denied for burst
 };
 
 // ---- Histories ----
@@ -637,6 +665,7 @@ struct Coverage {
   std::uint64_t checks = 0, replayed = 0, plan_changes = 0, outages = 0, rollovers = 0;
   std::uint64_t month_rollovers = 0, monthly_checks = 0, boosted_checks = 0, topped_up_checks = 0;
   std::uint64_t anchored_checks = 0, anchored_rollovers = 0;  // plans billed from a subscription day (P5)
+  std::uint64_t clock_steps = 0, held = 0;  // steps of Redis's clock; quota decisions a step back would have reopened
   std::uint64_t billed_months = 0, filed_months = 0;  // months with billed overage; months filed by a rollover
 };
 Coverage g_coverage;
@@ -652,6 +681,7 @@ struct Config {
 // One history: returns "" or what went wrong.
 std::string RunExact(std::uint64_t seed, Config cfg) {
   std::mt19937_64 rng(seed);
+  g_redis_step_ms = 0;
   g_now_ns = (20'000 * kDayMs + std::uniform_int_distribution<std::int64_t>(0, kDayMs - 1)(rng)) * 1'000'000;
   ScriptRedis redis;
   PlanStore plans(redis, std::chrono::milliseconds(cfg.plan_cache ? 5000 : 0), &FakeNow);
@@ -734,6 +764,15 @@ std::string RunExact(std::uint64_t seed, Config cfg) {
         g_coverage.topped_up_checks += mp.topup > 0 && mp.topup_period == PeriodOf(mp.monthly, NowMs(), mp.anchor).name;
         g_coverage.anchored_checks += mp.anchor != 1;
       }
+    } else if (op < 74) {  // Redis's clock steps, the instance's does not: a resync, or a failover to another clock
+      const std::int64_t into_day = NowMs() % kDayMs;
+      std::int64_t ms = std::uniform_int_distribution<std::int64_t>(-60'000, 60'000)(rng);
+      if (into_day < 2 * 3'600'000 && std::uniform_int_distribution<int>(0, 1)(rng) == 0) {
+        ms = -into_day - std::uniform_int_distribution<std::int64_t>(1, 60'000)(rng);  // back over the last midnight
+      }
+      g_redis_step_ms += ms;
+      ++g_coverage.clock_steps;
+      what = "redis clock steps " + std::to_string(ms) + " ms";
     } else if (op < 87) {
       const std::int64_t ms = RandomStep(rng);
       g_coverage.rollovers += (NowMs() + ms) / kDayMs != NowMs() / kDayMs;
@@ -813,6 +852,7 @@ std::string RunExact(std::uint64_t seed, Config cfg) {
     if (recent.size() > 12) recent.pop_front();
   }
   for (const Alert& a : model.alerts) ++g_coverage.alerts[a.event];
+  g_coverage.held += model.held_;
   // Billing (P3): every month with billed overage is readable as the model counted it, the counter's
   // own month too; a finished month without billed overage is not filed.
   for (const std::string& c : customers) {
@@ -842,6 +882,7 @@ std::string RunExact(std::uint64_t seed, Config cfg) {
 // Leased quota: N instances share the fake Redis; one customer on a plan of 100,000 a day or more.
 std::string RunLeasedQuota(std::uint64_t seed) {
   std::mt19937_64 rng(seed);
+  g_redis_step_ms = 0;
   g_now_ns = (20'000 * kDayMs + std::uniform_int_distribution<std::int64_t>(0, kDayMs - 1)(rng)) * 1'000'000;
   const int n = 1 + static_cast<int>(seed % 3);
   const std::uint32_t limit = std::vector<std::uint32_t>{100'000, 150'000, 250'000}[seed / 3 % 3];
@@ -946,6 +987,7 @@ struct CapacityCoverage {
 
 std::string RunMerchantCapacity(std::uint64_t seed) {
   std::mt19937_64 rng(seed);
+  g_redis_step_ms = 0;
   const auto pick = [&rng](std::uint32_t lo, std::uint32_t hi) { return std::uniform_int_distribution<std::uint32_t>(lo, hi)(rng); };
   g_now_ns = (20'000 * kDayMs + 3'600'000) * 1'000'000;
   ScriptRedis redis;
@@ -1076,6 +1118,8 @@ void RunSeeds(const char* label, const std::function<std::string(std::uint64_t)>
     std::printf("[property]   anchored months (P5): %llu checks, %llu of a customer's periods ended at its anchor day\n",
                 static_cast<unsigned long long>(g_coverage.anchored_checks),
                 static_cast<unsigned long long>(g_coverage.anchored_rollovers));
+    std::printf("[property]   %llu steps of Redis's clock; %llu quota decisions kept in a period it had stepped back out of\n",
+                static_cast<unsigned long long>(g_coverage.clock_steps), static_cast<unsigned long long>(g_coverage.held));
     g_coverage = {};
   }
   if (g_leased.seeds > 0) {

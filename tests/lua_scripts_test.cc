@@ -365,6 +365,37 @@ TEST_F(LuaTest, QuotaResetsOnNewUtcDay) {
   EXPECT_EQ(r.ints[1], 1);
 }
 
+// Redis's own clock cannot be moved, so this runs the script with its TIME call replaced by an argument.
+TEST_F(LuaTest, AClockThatStepsBackOverThePeriodsEndDoesNotReopenIt) {
+  std::string src = ReadFile(std::string(RL_SOURCE_DIR) + "/lua/quota.lua");
+  const std::string time = "redis.call('TIME')";
+  ASSERT_NE(src.find(time), std::string::npos);
+  const std::string sha = LoadSource(src.replace(src.find(time), time.size(), "{ARGV[11], '0'}"), "quota.lua at a given time");
+  const long long now = RedisNowMs();
+  for (const std::string period : {"day", "month"}) {
+    const std::string k = "{qback:" + period + "}:quota";
+    Del(k);
+    const long long day_ms = 86'400'000, second = 1000;
+    const long long end = period == "day" ? (now / day_ms + 1) * day_ms : now + MonthOf(now).second;
+    const long long next_end = period == "day" ? end + day_ms : end + MonthOf(end).second;
+    const auto call = [&](long long at_ms, int cost) {
+      return Run(sha, k, {"5", std::to_string(cost), "hard", "0", period, "0", "0", "0", "", "1", std::to_string(at_ms / 1000)});
+    };
+    EXPECT_EQ(call(end - 10 * second, 5).ints[0], 1) << period;
+    EXPECT_EQ(call(end - 9 * second, 1).ints[0], 0) << period;
+    EXPECT_EQ(call(end + second, 1).ints[1], 1) << period;  // the new period
+    const auto back = call(end - 30 * second, 4);           // stepped back 31 s: still the new period
+    ASSERT_EQ(back.ints.size(), 7u) << period << " " << back.err;
+    EXPECT_EQ(back.ints[1], 5) << period;
+    EXPECT_EQ(back.ints[3], next_end - end + 30 * second) << period;
+    EXPECT_EQ(call(end - 29 * second, 1).ints[0], 0) << period;
+    EXPECT_EQ(call(end + 2 * second, 1).ints[0], 0) << period;  // and once the clock is past it again
+    // Further back than an hour is a clock that was wrong before: no customer waits a day or a month for it.
+    EXPECT_EQ(call(end - 3601 * second, 1).ints[1], 1) << period;
+    Del(k);
+  }
+}
+
 TEST_F(LuaTest, QuotaKeyExpiresAfterDayEnds) {
   const std::string k = "{q6}:quota";
   Del(k);

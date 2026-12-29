@@ -123,7 +123,7 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
       done(r);
       return;
     }
-    if (const std::uint32_t reset = deny_.DeniedFor(key, QuotaStamp(plan), now); reset > 0) {
+    if (const std::uint32_t reset = deny_.DeniedFor(key, QuotaStamp(plan), now, cost); reset > 0) {
       CheckResult r;
       r.reason = Reason::kQuotaExhausted;
       r.limit = plan.daily;
@@ -151,11 +151,11 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
     const bool capacity = merchant != nullptr && (merchant->capacity != nullptr || merchant->reserve != nullptr);
     if (leased == nullptr && !capacity) {  // nothing between burst and quota: one round trip decides both
       strict_.CheckCustomer(burst, quota, plan, key, cost, id,
-                            [this, plan, key, bucket, refill, now, mark, done = std::move(done)](const CheckResult& r) {
+                            [this, plan, key, cost, bucket, refill, now, mark, done = std::move(done)](const CheckResult& r) {
         if (r.reason == Reason::kRateLimited) {
           deny_.DenyBurst(key, bucket, refill, now, r.tokens_m, mark);
         } else {
-          Remember(key, plan, r);
+          Remember(key, plan, cost, r);
         }
         done(RedisDown(r) ? PlanDown(plan) : r);
       });
@@ -165,7 +165,7 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
                   [this, &burst, &quota, leased, capacity, plan, key, cost, id = std::move(id), merchant, bucket, refill,
                    now, mark, done = std::move(done)](const CheckResult& b) mutable {
       if (RedisDown(b)) {  // no quota call: Redis is unlikely to answer it either
-        Remember(key, plan, b);
+        Remember(key, plan, cost, b);
         done(PlanDown(plan));
         return;
       }
@@ -198,10 +198,10 @@ void CompositeCore::Decide(const CheckRequest& request, CheckCallback done) {
   });
 }
 
-void CompositeCore::Remember(std::string_view key, const Plan& plan, const CheckResult& r) {
+void CompositeCore::Remember(std::string_view key, const Plan& plan, std::uint32_t cost, const CheckResult& r) {
   // A replayed denial was decided under the plan of its first attempt, maybe not this one.
   if (r.reason == Reason::kQuotaExhausted && !r.replayed) {
-    deny_.Deny(key, QuotaStamp(plan), now_(), r.reset_after_ms);
+    deny_.Deny(key, QuotaStamp(plan), now_(), r.reset_after_ms, cost);
   } else if (r.reason == Reason::kQuotaExhausted || RedisDown(r)) {
     deny_.ForgetBurst(key);
   }
@@ -221,7 +221,7 @@ void CompositeCore::Quota(const Rule& burst, const Rule& quota, const Rule* leas
   CheckCallback finish = [this, &burst, plan, key, cost, done = std::move(done)](const CheckResult& answer) {
     const CheckResult q = RedisDown(answer) ? PlanDown(plan) : answer;
     if (!q.allowed) strict_.GiveBack(burst, plan, key, cost);  // the burst token was taken
-    Remember(key, plan, answer);
+    Remember(key, plan, cost, answer);
     done(q);
   };
   if (leased == nullptr) {

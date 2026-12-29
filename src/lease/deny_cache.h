@@ -21,7 +21,9 @@ namespace ratelimiter {
 
 // Customers known to be out of daily quota on this instance, so their next requests are denied
 // without a Redis call (src/lease/README.md, step B4). An entry lasts until the reset time Redis
-// returned, so it ends at the same moment as the Redis counter. Each entry also keeps a stamp of
+// returned, so it ends at the same moment as the Redis counter. It keeps the cost Redis refused and
+// covers calls of that cost or more: a smaller one may still fit what is left, so Redis decides it.
+// Each entry also keeps a stamp of
 // the plan it was made under: a check under a changed plan (an upgrade, step B5) ignores the entry,
 // so a denial never outlives the plan that caused it, with or without a plan-change message.
 //
@@ -39,13 +41,15 @@ class DenyCache {
  public:
   explicit DenyCache(bool enabled = true) : enabled_(enabled) {}  // false: the Week 7 ablation only
 
-  // Records that `customer` is out of quota for `reset_after_ms` after `now_ns` (any monotonic
-  // clock, the same one passed to DeniedFor).
-  void Deny(std::string_view customer, std::uint64_t plan_stamp, std::int64_t now_ns, std::uint32_t reset_after_ms) {
+  // Records that `customer` has no quota left for a call of `cost` for `reset_after_ms` after `now_ns`
+  // (any monotonic clock, the same one passed to DeniedFor).
+  void Deny(std::string_view customer, std::uint64_t plan_stamp, std::int64_t now_ns, std::uint32_t reset_after_ms,
+            std::uint32_t cost = 1) {
     if (!enabled_) return;
     Shard& s = ShardOf(customer);
     std::lock_guard lock(s.mu);
-    Put(s, customer, now_ns, Entry{now_ns + std::int64_t{reset_after_ms} * 1'000'000, plan_stamp});
+    Put(s, customer, now_ns, Entry{.until_ns = now_ns + std::int64_t{reset_after_ms} * 1'000'000,
+                                   .plan_stamp = plan_stamp, .cost = cost});
   }
 
   // Redis denied a burst: `customer`'s bucket of `limit` tokens, refilled `refill` a second, held
@@ -59,7 +63,7 @@ class DenyCache {
     Entry e{0, 0, true, limit, refill, sent_ns, tokens_m, mark};
     if (const auto it = s.map.find(customer); it != s.map.end()) {
       const Entry& old = it->second;
-      if (!old.burst && old.until_ns > sent_ns) return;  // out of quota since: that denial says more
+      if (!old.burst && old.cost <= 1 && old.until_ns > sent_ns) return;  // no quota for any call: that says more
       if (old.burst && old.passed > mark) {
         e.tokens_m -= static_cast<std::int64_t>(old.passed - mark) * 1000;
         e.passed = old.passed;
@@ -113,9 +117,10 @@ class DenyCache {
     if (const auto it = s.map.find(customer); it != s.map.end() && it->second.burst) Erase(s, it);
   }
 
-  // ms until the customer's quota resets, or 0 if no denial applies: none recorded, expired, or
-  // recorded under another plan (then it is dropped).
-  std::uint32_t DeniedFor(std::string_view customer, std::uint64_t plan_stamp, std::int64_t now_ns) {
+  // ms until the customer's quota resets, or 0 if no denial applies to a call of `cost`: none recorded,
+  // recorded for a larger call, expired, or recorded under another plan (the last two are dropped).
+  std::uint32_t DeniedFor(std::string_view customer, std::uint64_t plan_stamp, std::int64_t now_ns,
+                          std::uint32_t cost = 1) {
     if (!enabled_) return 0;
     Shard& s = ShardOf(customer);
     // A Deny racing this load can be missed once; that check then asks Redis, which denies too.
@@ -127,6 +132,7 @@ class DenyCache {
       Erase(s, it);
       return 0;
     }
+    if (cost < it->second.cost) return 0;
     hits_.Add();
     return static_cast<std::uint32_t>((it->second.until_ns - now_ns + 999'999) / 1'000'000);
   }
@@ -157,6 +163,7 @@ class DenyCache {
     double refill{0};
     std::int64_t at_ns{0}, tokens_m{0};
     std::uint64_t passed{0};  // units let through to Redis since the copy was made
+    std::uint32_t cost{0};     // a quota denial's: the cost Redis refused
   };
   // When the copy is full and says nothing any more; a day at most (Redis forgets one that never refills then).
   static std::int64_t FullAt(const Entry& e) {

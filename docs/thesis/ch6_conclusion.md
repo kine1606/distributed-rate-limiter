@@ -56,7 +56,8 @@ worth more than any change inside the engine (5.14.1).
 - **Shared hosts.** Every performance test placed the load generator, the limiter and Redis on one
   machine. Scaling over several hosts and real network costs remain unmeasured.
 - **Redis time.** When the clock of a Redis host steps forward, buckets refill early, and the bound
-  N × C no longer holds in real time (5.4).
+  N × C no longer holds in real time (5.4). A step back of up to an hour over the end of a day or month
+  does not reopen it; a longer one gives that period's quota again.
 - **Synthetic traffic.** The evaluation did not replay a production trace.
 
 **The design**

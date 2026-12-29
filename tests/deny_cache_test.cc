@@ -116,6 +116,24 @@ TEST(DenyCacheBurst, EndsWithAFullBucketAnotherPlanOrACallThatKeptItsTokens) {
   EXPECT_FALSE(b.Take(1, 1));
 }
 
+TEST(DenyCache, ARefusedLargeCallDoesNotRefuseASmallerOne) {
+  DenyCache c;
+  c.Deny("cust:1", 7, 0, 60'000, 10);  // 5 units left: a call of 10 did not fit
+  EXPECT_EQ(c.DeniedFor("cust:1", 7, kMs, 10), 59'999u);
+  EXPECT_EQ(c.DeniedFor("cust:1", 7, kMs, 11), 59'999u);
+  EXPECT_EQ(c.DeniedFor("cust:1", 7, kMs, 9), 0u);   // may fit: Redis decides
+  EXPECT_EQ(c.DeniedFor("cust:1", 7, kMs, 10), 59'999u);  // and the large call stays refused
+  c.Deny("cust:1", 7, kMs, 59'999, 1);
+  EXPECT_EQ(c.DeniedFor("cust:1", 7, kMs, 1), 59'999u);
+}
+
+TEST(DenyCacheBurst, ASmallCallOverItsBurstIsRememberedAfterALargeOneRanOutOfQuota) {
+  Burst b;
+  b.c.Deny("cust:1", 7, 0, 60'000, 10);
+  b.c.DenyBurst("cust:1", 10, 100, 0, 0, 0);
+  EXPECT_TRUE(b.Take(1, 1));  // else a flood of small calls would reach Redis every time
+}
+
 TEST(DenyCacheBurst, TheTwoKindsOfDenialDoNotMix) {
   Burst b;
   b.c.DenyBurst("cust:1", 10, 100, 0, 0, 0);

@@ -24,7 +24,7 @@ claims still need validation.
 | 16,384 | Redis Cluster hash slots | a customer's keys share one slot by hash tag |
 | 3 masters | test cluster | 3 + 3 replicas for fault tests |
 | 64 bytes | lease alignment | 14 times faster per-thread counters at 16 threads (microbenchmark); within noise in the whole server (ablation) |
-| 359 CTest entries | December release regression | All passed: 290 unit and property tests, 46 script tests, 22 integration tests, and one Python tool suite. AddressSanitizer passes them too; ThreadSanitizer reports nothing (22 gRPC tests skipped). (4.8) |
+| 364 CTest entries | December release regression | All passed: 294 unit and property tests, 47 script tests, 22 integration tests, and one Python tool suite. AddressSanitizer passes them too; ThreadSanitizer reports nothing (22 gRPC tests skipped). (4.8) |
 | +27%, +34%, +39% | customer checks a second after burst and quota became one script: uniform, Zipf, enterprise | 80 alternating runs on the laptop. [December record](evidence/customer_path_2026-12-27.md), Table 5.20 |
 | 17,047 → 35 scripts/s | one customer flooding over its burst, before and after the local refusal; its throughput 17,345 → 80,036 checks/s | Table 5.20 |
 | 21.25 → 4.66 ms | other tenants' p99 during that flood, before and after | 5.14.1 |
@@ -75,6 +75,7 @@ October evidence is in Chapter 5.12. The November isolation and failover repeats
 | Why not AWS API Gateway, Kong or Envoy? | Their limits are per key and approximate; none bills daily quotas exactly with request ids and overage. Envoy's service was measured on the same laptop | `ceiling_and_envoy_2026-10-19.md`, Chapter 2 |
 | Who would use this? | Sellers of API access by plan: AI models, SMS and OTP, maps and data | Chapter 1 |
 | How do you prove the quota is exact? | Atomic scripts; 20 of 20 runs on four instances exact; 22.6 M checks equal to a model; 10 of 10 planted bugs caught | 5.2 |
+| Did your tests miss anything? | Yes. A last review found three faults: a refused large call blocked smaller ones, a clock stepping back over midnight reopened the day, and a failed key reload was not repeated. The model shared the first mistake. All three are fixed, each with a test that fails without the fix | 5.2, [December review](evidence/limiter_review_2026-12-29.md) |
 | Midnight with two instances at once? | One script resets the counter by the master's clock; the new end-to-end test sees exactly one reset | 5.3, `plan_change_it.cc` |
 | Upgrade while requests are in flight? | Applied on the next call on every instance, 22 ms after the admin tool; usage kept | 5.3 |
 | A retried request that succeeded? | Same request id within 5 minutes: the stored answer, not counted again; 9,608 duplicates counted once | 5.2 |

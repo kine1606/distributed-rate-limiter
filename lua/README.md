@@ -36,7 +36,9 @@ Cluster routing or makes results wrong under load.
 - **All keys of one call share one hash tag,** for example `{cust:42}:quota` and
   `{cust:42}:req:abc`. The part in braces decides the slot, so they land on the same node.
 - **Time comes from `redis.call('TIME')`.** All instances then agree on "now", and day rollover
-  happens once. Redis 7 replicates script effects, so `TIME` before a write is allowed.
+  happens once. Redis 7 replicates script effects, so `TIME` before a write is allowed. That clock can
+  step back, so no script may hand out capacity again when it does: `quota.lua` stays in the next period
+  if the step is up to an hour.
 - **O(1) only.** No loops over data, no `KEYS *`, no `SCAN`. A slow script blocks the whole Redis
   node for everyone.
 - **Integers for state.** Tokens are stored as milli-tokens so repeated refills never drift.

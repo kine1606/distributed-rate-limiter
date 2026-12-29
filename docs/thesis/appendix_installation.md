@@ -16,7 +16,9 @@ examples/slug-api/check.py   # uses it as its users and its owner do
 The portal is then at `http://127.0.0.1:8096/portal`, and the script prints where the keys are kept. An
 installation for real customers needs more: at least three Redis masters with one replica each, two or
 more limiters behind a load balancer that reads their health service, TLS for the gateways, and a password
-for Redis.
+for Redis. For the first few merchants, `scripts/merchants.sh` runs the service on one rented server behind
+one HTTPS address, with a daily billing job, backup and restore (`docs/SELLING.md`). One server has no
+failover: while it is down, each merchant's gateway decides what to do.
 
 To build from source on Ubuntu 24.04, `scripts/setup.sh` installs the libraries, `scripts/build.sh release`
 builds the limiter, and `scripts/test.sh release` runs its tests.

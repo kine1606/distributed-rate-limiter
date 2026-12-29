@@ -293,7 +293,9 @@ Five choices shape these keys.
 - **Integers.** A bucket holds thousandths of a token, and a refill adds elapsed milliseconds times
   the rate, so millions of refills accumulate no rounding error.
 - **The Redis clock and a lifetime on every write.** Instances with skewed clocks cannot disagree about
-  the day. Elapsed time is clamped at zero, in case a replica promoted after a failover runs behind.
+  the day. A clock can also step back, for example when a replica promoted after a failover runs behind.
+  Elapsed time is therefore clamped at zero, and a counter already in the next day or month stays there
+  when the clock is up to an hour behind its start.
   Redis memory follows the active customers, not every customer ever seen.
 
 ### 3.3.4 State on an instance
@@ -323,8 +325,8 @@ rule names two others, a token bucket for the burst limit and a quota for the da
 reads the customer's plan once and decides in a fixed order (Figure 3.6):
 
 1. **Suspended plan:** deny with `SUSPENDED`. No script runs, and waiting does not help.
-2. **Local denial:** if this instance recently learned that the customer is out of quota or over its
-   burst, deny with the same reason and retry time. No script runs (3.4.4, 3.6.1).
+2. **Local denial:** if this instance recently learned that the customer has no quota left for such a
+   call or is over its burst, deny with the same reason and retry time. No script runs (3.4.4, 3.6.1).
 3. **Burst:** take a token from the burst bucket. A denial answers `RATE_LIMITED`.
 4. **Daily quota:** count the call against the day under the plan's overage policy (3.4.2). If the
    quota denies, the burst token taken in step 3 is given back.
@@ -386,8 +388,9 @@ from the original.
 
 ### 3.4.4 Local denials and plan changes
 
-After a `QUOTA_EXHAUSTED` answer the instance remembers the customer until the reset time Redis
-returned, so further calls are denied without a Redis call. Each entry keeps a stamp of the plan's
+After a `QUOTA_EXHAUSTED` answer the instance remembers the customer and the cost that was refused until
+the reset time Redis returned. Further calls of that cost or more are denied without a Redis call. A
+smaller call may still fit what is left, so Redis decides it. Each entry keeps a stamp of the plan's
 quota terms. A call under a different plan ignores and drops the entry, so an upgrade lifts the denial
 on the next call even if no plan-change message arrives.
 
@@ -542,8 +545,8 @@ an atomic count of the map's entries. A lookup hashes the customer id to a shard
 count. Few customers are over their limits at any moment, so almost every lookup finds an empty shard
 and returns after that one atomic load, without the lock.
 
-**Quota denials** hold the instant the denial ends, computed from the reset time Redis returned, and
-the stamp of the plan (3.4.4).
+**Quota denials** hold the instant the denial ends, computed from the reset time Redis returned, the cost
+that was refused, and the stamp of the plan (3.4.4).
 
 **Burst denials** need more than a retry time, which depends on the cost that was denied; a plan with a
 high refill rate also has a token back before Redis answers. The cache therefore keeps a copy of the
@@ -737,8 +740,9 @@ a merchant before any engine work, and refuses a call without a known key with `
 - **Keys are stored hashed.** Redis maps the SHA-256 of each key to its merchant, so a copy of Redis
   does not hand out working keys. A new key is shown once.
 - **No lock and no round trip per call.** Each instance loads the hashes at start and again on a control
-  message. Each gRPC thread keeps the keys it has resolved, and drops them when a new index is
-  published, so a revoked key stops at its next call.
+  message. A load that fails is repeated until Redis answers, because the message is sent only once. Each
+  gRPC thread keeps the keys it has resolved, and drops them when a new index is published, so a revoked
+  key stops at its next call.
 - **Encrypted on the way.** Whoever reads a key can use it, so the server runs with TLS when gateways
   reach it over a network the platform does not own.
 

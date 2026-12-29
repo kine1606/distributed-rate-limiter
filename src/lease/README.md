@@ -104,6 +104,11 @@ Hint: store the reset time you got from Redis (`now + reset_after_ms`), not your
 midnight. Then the deny cache expires at the same moment as the Redis counter. The flood test in
 the evaluation measures how many Redis calls this saves; expect almost all of them.
 
+### The cost that was refused (2026-12-29)
+
+A refused call of cost 10 says nothing about a call of cost 1 when 5 units are left. An entry therefore keeps
+the refused cost and answers only calls of that cost or more; `cost = 1` covers every call.
+
 ### A copy of the denied bucket (2026-12-27)
 
 A customer over its burst was refused by Redis on every attempt. `DenyBurst` now keeps a copy of the bucket

@@ -435,6 +435,7 @@ int main(int argc, char** argv) {
   bool ready = true;
   while (!g_stop.load(std::memory_order_relaxed)) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (merchants && merchants->TakeFailed()) merchants->Reload();
     if (g_reload.exchange(false, std::memory_order_relaxed)) {
       // SIGHUP (src/config/README.md): parse the whole file first; one that does not load leaves the
       // old rules live. Checks from the swap on use the new engine; checks already in the old one

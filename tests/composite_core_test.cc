@@ -219,6 +219,16 @@ TEST_F(CompositeCoreTest, DeniedCustomerIsAnsweredLocallyUntilTheReset) {
   EXPECT_EQ(redis.calls.size(), 2u);
 }
 
+TEST_F(CompositeCoreTest, ALargeCallThatDoesNotFitLeavesTheRestOfTheQuotaUsable) {
+  redis.replies["daily_quota"] = {.allowed = false, .remaining = 5, .retry_after_ms = 60'000, .reset_after_ms = 60'000};
+  EXPECT_EQ(Run("customer", 10).reason, Reason::kQuotaExhausted);
+  redis.calls.clear();
+  EXPECT_EQ(Run("customer", 10).reason, Reason::kQuotaExhausted);
+  EXPECT_TRUE(redis.calls.empty());  // the same call again is answered here
+  redis.replies["daily_quota"] = {.allowed = true, .remaining = 4, .reset_after_ms = 60'000};
+  EXPECT_TRUE(Run("customer", 1).allowed);
+}
+
 TEST_F(CompositeCoreTest, UpgradeLiftsTheLocalDenialAtOnce) {  // step B5
   ExhaustQuota();
   redis.plan.fields["daily"] = "20000";

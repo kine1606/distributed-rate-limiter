@@ -1,6 +1,6 @@
 # Chapter 4. Implementation
 
-The limiter is about 5,000 lines of C++20, with 409 lines of Lua for the Redis scripts and 7,800 lines
+The limiter is about 5,000 lines of C++20, with 419 lines of Lua for the Redis scripts and 7,900 lines
 of tests. The control plane for merchants (4.7) adds about 1,650 lines of Python, 629 lines of the
 portal's page, script and style sheet, and 1,340 lines of tests. This chapter shows how the parts that
 carry the thesis claims are built, with short excerpts and the measurements that decided them. The full
@@ -298,8 +298,8 @@ Table 4.3 lists the tests by what they run against.
 
 | Kind | Count | Against | Examples |
 | --- | --- | --- | --- |
-| Unit and property | 290 | fakes on a fake clock | each branch of the composite engine, lease protocol, plan cache races, breaker states, deadlines, merchant limits |
-| Script | 46 | a real Redis | each algorithm's limits, request ids, overage, clock jumps, day rollover, billing totals |
+| Unit and property | 294 | fakes on a fake clock | each branch of the composite engine, lease protocol, plan cache races, breaker states, deadlines, merchant limits |
+| Script | 47 | a real Redis | each algorithm's limits, request ids, overage, clock jumps, day rollover, billing totals |
 | Integration | 22 | the three-master cluster | exactly 200 of 400 concurrent calls; plan changes reaching two instances; merchants end to end |
 | Control plane (Python) | 48 | the cluster and the real limiter | isolation, idempotency, invoices, signed webhooks, TLS, the gateway example |
 
@@ -312,10 +312,9 @@ instrumented for it. Some tests do more than check examples:
 - **Property tests against a reference model.** Random histories of checks, retries, plan changes,
   Redis outages, clock jumps and UTC rollovers run through the real engine on a transcription of the
   scripts. Every answer and every usage event must equal a separate model of Chapter 3's rules. 20,000
-  seeds per configuration produced 22.6 million matching checks.
+  seeds per configuration produced 22.6 million matching checks, in October and again in December (5.2).
 - **Planted bugs.** A test is only trusted once it has failed for the right reason: ten bugs planted in
-  the engine, one at a time, were all caught (`property_tests_2026-10-23.md`), and ten more in December,
-  in the scripts and the engine.
+  the engine, one at a time, were all caught, and twelve more in December (5.2, 5.14.1).
 - **Coverage** of `src/` and `include/` was 97% of lines when it was last measured, in October. The
   uncovered lines are defensive checks the scripts never trigger, and paths reachable only by a race
   between threads.

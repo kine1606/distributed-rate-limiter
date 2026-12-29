@@ -98,6 +98,24 @@ TEST(Merchants, AFailedReloadKeepsTheKeysInUse) {
   EXPECT_EQ(Who(keys, "rl_alpha"), "acme");
 }
 
+TEST(Merchants, AFailedReloadAsksForAnother) {  // main.cc's loop, or a revoked key would stay in use
+  FakeHashes redis;
+  MerchantKeys keys(redis);
+  redis.Set({{Sha256Hex("rl_alpha"), "alpha"}});
+  keys.Reload();
+  EXPECT_FALSE(keys.TakeFailed());
+  redis.Set({});  // revoked, but Redis does not answer the reload
+  redis.down = true;
+  keys.Reload();
+  EXPECT_EQ(Who(keys, "rl_alpha"), "alpha");
+  EXPECT_TRUE(keys.TakeFailed());
+  EXPECT_FALSE(keys.TakeFailed());  // asked once per failure
+  redis.down = false;
+  keys.Reload();
+  EXPECT_EQ(Who(keys, "rl_alpha"), "-");
+  EXPECT_FALSE(keys.TakeFailed());
+}
+
 TEST(Merchants, ResolvingWhileTheKeysReloadIsSafe) {  // run under TSan
   FakeHashes redis;
   MerchantKeys keys(redis);

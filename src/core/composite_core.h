@@ -68,7 +68,7 @@ class CompositeCore final : public RateLimiterCore {
   void Quota(const Rule& burst, const Rule& quota, const Rule* leased, const Plan& plan, std::string key,
              std::uint32_t cost, std::string id, CheckCallback done);
   // What an answer that is not a burst denial says about the customer's next calls (deny_).
-  void Remember(std::string_view key, const Plan& plan, const CheckResult& r);
+  void Remember(std::string_view key, const Plan& plan, std::uint32_t cost, const CheckResult& r);
   // Answers allowed, or the denial of the capacity a plan may use.
   void Capacity(const MerchantLimits& m, bool paid, std::uint32_t cost, CheckCallback next);
   // The same denial from leases alone, when Redis said recently that the capacity a plan may use is

@@ -50,6 +50,20 @@ property bounds leased quota for large plans: over 80,490 simulated days, Redis 
 plan, and N instances admitted what Redis granted, minus at most N × C units still held in leases. Ten
 bugs planted in the engine one at a time were all caught.
 
+**A last review** (`limiter_review_2026-12-29.md`). Reading the decision code once more in December found
+three faults that every test above had passed:
+- *A large call that did not fit refused the smaller ones after it.* With 5 units left, a refused call of
+  cost 10 made that instance refuse calls of cost 1 until the reset. The customer got less than the plan.
+- *A clock stepping back over midnight reopened the finished day,* with its whole quota.
+- *A reload of merchants' keys that Redis did not answer was never repeated,* so a revoked key stayed
+  valid: in 3 of 3 runs it was still accepted 5 seconds later.
+
+Each fault was reproduced, corrected and given a test that fails without the correction. The property
+tests had missed the first because their model made the same assumption as the engine, and the second
+because their clock only moved forward. With the model corrected and a Redis clock that steps on its own,
+the 20,000 histories per configuration were run again: 22.6 million checks, all equal to the model. A
+step back of more than an hour is still taken as a new period (6.2).
+
 ## 5.3 Plan changes, the reset and overage
 
 - **Upgrades apply at once.** An upgrade written by the admin tool reached two instances 22 ms after
@@ -601,5 +615,6 @@ only its replies were late (3.7.1).
 - **Merchant scope.** Changes and capacity were tested on at most two limiter instances, with the wider
   capacity bound supported by the property tests. The merchant tests of 5.12 were not repeated after
   December's change.
-- **Independence.** The tests were written by the author of the system. Planted bugs, reference models
-  written apart from the engine and published scripts make the results checkable by others.
+- **Independence.** The tests were written by the author of the system, and a model can repeat its
+  author's mistake, as one did until December (5.2). Planted bugs, reference models written apart from the
+  engine and published scripts make the results checkable by others.
