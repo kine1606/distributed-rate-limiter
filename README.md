@@ -15,6 +15,8 @@ for the schedule.
   - *Billing:* invoices made from totals the quota script keeps, and a payment sandbox.
   - *Capacity:* a merchant's backend capacity with a reserve for paying customers.
   - *Management:* an API with a web portal (`control/`, see [control/README.md](control/README.md)).
+  - *Selling it:* one server for outside merchants ([docs/SELLING.md](docs/SELLING.md)) and the guide they get
+    ([docs/MERCHANT_GUIDE.md](docs/MERCHANT_GUIDE.md)).
 
 The thesis is assembled in `docs/thesis/thesis.pdf` (107 pages; built by `docs/thesis/build.sh`).
 - *Demos:* `scripts/live_demo.sh` plays a 90-second live demo, and `scripts/demo_v2.py` the merchant one.

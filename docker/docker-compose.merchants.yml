@@ -1,0 +1,91 @@
+# The product for outside merchants, on one server. Start it with scripts/merchants.sh, which makes the secrets.
+# Only the proxy is public (80 for the certificate, 443). Redis has a password and no way out of its network.
+name: rl-merchants
+
+x-python: &python
+  image: rl-manage:local
+  build: {context: .., dockerfile: docker/Dockerfile.token-gateway}
+  environment: &python-env
+    RL_REDIS: redis:6379
+    RL_REDIS_PASSWORD: "${RL_REDIS_PASSWORD:?run scripts/merchants.sh}"
+  restart: unless-stopped
+  init: true
+  depends_on:
+    redis: {condition: service_healthy}
+
+services:
+  redis:  # one node, as a cluster: the limiter speaks Redis Cluster only
+    image: redis:7
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec docker-entrypoint.sh redis-server --cluster-enabled yes --cluster-config-file nodes.conf \
+          --cluster-announce-ip "$$(hostname -i)" --appendonly yes --requirepass "$$REDISCLI_AUTH"
+    environment: {REDISCLI_AUTH: "${RL_REDIS_PASSWORD:?run scripts/merchants.sh}"}
+    volumes: ["redis:/data"]
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD-SHELL, "redis-cli cluster info | grep -q cluster_state:ok || { redis-cli cluster addslotsrange 0 16383; exit 1; }"]
+      interval: 2s
+      retries: 30
+
+  limiter:
+    image: rl-limiter:local
+    build: {context: .., dockerfile: docker/Dockerfile}
+    command: ["0.0.0.0:50051", "/etc/ratelimiter/rules.yaml", "redis:6379", "/usr/share/ratelimiter/lua", "leased"]
+    environment:
+      RL_TENANCY: merchants
+      RL_REDIS_PASSWORD: "${RL_REDIS_PASSWORD:?run scripts/merchants.sh}"
+    networks: [data, edge]
+    restart: unless-stopped
+    depends_on:
+      redis: {condition: service_healthy}
+
+  manage:
+    <<: *python
+    # Only the proxy and this machine reach it, so the client address the proxy reports can be trusted: the
+    # limit on failed sign-ins counts per address.
+    command: [uvicorn, "rlcontrol.api:app", --host, 0.0.0.0, --port, "8000", --proxy-headers, --forwarded-allow-ips, "*"]
+    environment:
+      <<: *python-env
+      RL_ADMIN_TOKEN: "${RL_ADMIN_TOKEN:?run scripts/merchants.sh}"
+    ports: ["127.0.0.1:${RL_OPERATOR_PORT:-8099}:8000"]
+    networks: [data, edge]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/openapi.json', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  notifier:  # sends alerts to the merchants' webhooks
+    <<: *python
+    command: [python, -m, rlcontrol.notifier]
+    networks: [data, edge]
+
+  billing:  # writes the ended month's invoices, once each. No real payment provider yet, so it charges nobody
+    <<: *python
+    command: [sh, -c, "while :; do if python -m rlcontrol.billing close --no-charge; then sleep 86400; else sleep 60; fi; done"]
+    networks: [data]
+
+  proxy:
+    image: caddy:2-alpine
+    environment: {RL_DOMAIN: "${RL_DOMAIN:?run scripts/merchants.sh}"}
+    ports: ["${RL_HTTP_PORT:-80}:80", "${RL_HTTPS_PORT:-443}:443"]
+    volumes:
+      - ./merchants.Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    networks: [edge]
+    restart: unless-stopped
+    depends_on:
+      manage: {condition: service_healthy}
+
+networks:
+  edge: {}
+  data:
+    internal: true
+
+volumes:
+  redis: {}
+  certificates: {}

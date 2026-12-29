@@ -1,0 +1,23 @@
+# One domain for merchants: the portal and management API over HTTPS, and the limiter's gRPC on the same port.
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$RL_DOMAIN} {
+	request_body {
+		max_size 65536
+	}
+	# Not for the internet: the operator's calls, and the payment sandbox, whose test cards would mark an
+	# invoice as paid without any money. The operator uses the loopback port of `manage` instead.
+	@private path /v1/merchants* /v1/billing/close /v1/customers/reindex /v1/customers/*/payment-method /v1/payments/*
+	respond @private 404
+	@check {
+		protocol grpc
+		path /ratelimiter.v1.RateLimiter/*
+	}
+	reverse_proxy @check h2c://limiter:50051
+	reverse_proxy manage:8000
+}
